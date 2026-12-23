@@ -9,7 +9,6 @@
 - 窗口标题改成「木笺 · Woodnote」，成品文件改叫 `木笺.exe`。程序内部包名、二进制和源码引用改成 `woodnote`。
 - 程序自己的数据目录兜底改到 `%LOCALAPPDATA%\Woodnote\data`，环境变量改成 `WOODNOTE_DATA_DIR` 和 `WOODNOTE_NO_SCAN`。旧的 `SOFTQUICK_*` 暂时还能用，exe 旁边原有的 `data\` 一个字都不动。
 - GitHub 仓库改名为 `mwell3671/woodnote`，旧地址会跳到新地址；`v0.2.0-preview.1` 作为历史预览保留。新下载包改叫 `Woodnote-v0.2.0-preview.2-win-x64.zip`。
-- 加上了 Gitee 镜像：<https://gitee.com/mwell3671/woodnote>。代码和版本标签跟 GitHub 同步，预发布包仍以 GitHub Releases 为准。
 
 ### 数据格式
 

@@ -2,7 +2,7 @@
 
 当前版本：`v0.2.0-preview.2 · 公开预览`
 
-GitHub：<https://github.com/mwell3671/woodnote> ｜ Gitee 镜像：<https://gitee.com/mwell3671/woodnote>
+GitHub：<https://github.com/mwell3671/woodnote>
 
 一个放在 Windows 里的软件台账小工具。每次打开它，会重新扫一遍本机的软件来源，把找到的东西列出来。左边是能展开、能拖动的文件夹树，右边是一张能平移缩放的大画布：软件按分支散开，拖到别的文件夹上松手就换分类，连线会跟着被拉弯。
 
