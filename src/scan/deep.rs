@@ -461,8 +461,12 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("softquick_deep_{}_{}", name, std::process::id()));
+        // Keep fixtures under the repository's ignored target/ rather than the OS temp dir:
+        // GitHub's Windows runners put %TEMP% inside AppData, which deep scan deliberately skips.
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("softquick-test-tmp")
+            .join(format!("deep_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
