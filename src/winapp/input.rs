@@ -2,12 +2,6 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use softquick::folders::{FolderTree, F_INBOX, F_SYSTEM, ROOT};
-use softquick::model::ItemKind;
-use softquick::settings::{CanvasMode, ViewMode};
-use softquick::ui::layout::LayoutKind;
-use softquick::ui::outline::RowKind;
-use softquick::ui::physics::Vec2;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
@@ -17,6 +11,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_F, VK_F2, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+use woodnote::folders::{FolderTree, F_INBOX, F_SYSTEM, ROOT};
+use woodnote::model::ItemKind;
+use woodnote::settings::{CanvasMode, ViewMode};
+use woodnote::ui::layout::LayoutKind;
+use woodnote::ui::outline::RowKind;
+use woodnote::ui::physics::Vec2;
 
 use super::{
     Action, DragDomain, DragState, EditorKind, EditorState, PanState, WinApp, IDC_EDITOR,
@@ -461,16 +461,16 @@ impl WinApp {
             return;
         };
         let result = if it.kind == ItemKind::Other {
-            softquick::launch::open_location(&it)
+            woodnote::launch::open_location(&it)
         } else {
-            softquick::launch::launch(&it)
+            woodnote::launch::launch(&it)
         };
         match result {
             Ok(()) => self.set_status(format!("已启动 {}", it.name), false),
             Err(e) => {
                 self.set_status(format!("无法启动 {}：{e}", it.name), true);
                 let msg = wide(&format!("无法启动「{}」。\n\n{}", it.name, e));
-                let cap = wide("软件速查");
+                let cap = wide("木笺");
                 unsafe {
                     let _ = MessageBoxW(
                         Some(self.hwnd),
@@ -488,7 +488,7 @@ impl WinApp {
         let Some(it) = self.core.item(key).cloned() else {
             return;
         };
-        match softquick::launch::open_location(&it) {
+        match woodnote::launch::open_location(&it) {
             Ok(()) => self.set_status(format!("已打开 {} 的位置", it.name), false),
             Err(e) => self.set_status(e, true),
         }
@@ -843,7 +843,7 @@ impl WinApp {
                                 self.core.layout.node(&drag.key),
                                 drag.edit_orig.iter().find(|(k, _, _)| k == &drag.key),
                             ) {
-                                let snap = softquick::ui::layout::magnetic_snap(
+                                let snap = woodnote::ui::layout::magnetic_snap(
                                     &self.core.layout,
                                     (*ox, *oy, node.w, node.h),
                                     dxw,
@@ -1963,7 +1963,7 @@ impl WinApp {
         let mut out = Vec::new();
         fn rec(tree: &FolderTree, id: &str, depth: usize, out: &mut Vec<(String, String)>) {
             for c in tree.ordered_children(id) {
-                if c == softquick::folders::F_SYSTEM {
+                if c == woodnote::folders::F_SYSTEM {
                     continue;
                 }
                 let name = tree.name_of(&c);

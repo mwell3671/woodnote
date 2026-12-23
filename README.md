@@ -1,8 +1,12 @@
-# 软件速查 · SoftQuick
+# 木笺 · Woodnote
 
-当前版本：`v0.2.0-preview.1 · 公开预览`
+当前版本：`v0.2.0-preview.2 · 公开预览`
+
+GitHub：<https://github.com/mwell3671/woodnote> ｜ Gitee 镜像：<https://gitee.com/mwell3671/woodnote>
 
 一个放在 Windows 里的软件台账小工具。每次打开它，会重新扫一遍本机的软件来源，把找到的东西列出来。左边是能展开、能拖动的文件夹树，右边是一张能平移缩放的大画布：软件按分支散开，拖到别的文件夹上松手就换分类，连线会跟着被拉弯。
+
+上一版还叫 SoftQuick（软件速查），现在定名 **木笺**，英文叫 **Woodnote**。只是换了名字，原来的数据接着用，不用搬。
 
 写它主要是嫌 Windows 自己的列表不好用。有些软件开始菜单里没有，有些只留下一条安装记录，还有些绿色软件根本不在任何列表里。我想有个地方能一次看全，自己分类、写两句备注，下次打开还是我摆好的样子。顺便试了试纯 Win32 自绘，确实能做得比较小。
 
@@ -53,7 +57,7 @@
 
 ### 哪些它做不到
 
-这类工具最怕把话说满，所以这里直接说清楚：Windows 上没有哪个扫描器能保证找出所有绿色 exe，SoftQuick 也不能。
+这类工具最怕把话说满，所以这里直接说清楚：Windows 上没有哪个扫描器能保证找出所有绿色 exe，Woodnote 也不能。
 
 它比较擅长找常规安装的软件、Store 应用、Steam 游戏、你告诉它的目录，以及一些从文件特征看像正常图形程序的候选。运行库附带的工具、驱动内部程序、游戏目录里的启动器、下载目录里的安装包，很难自动判断你到底想不想看见。全盘深挖有意避开了系统目录、`Program Files`、`AppData`、下载和开发工具链内部，宁可少抓一些，也不把成百上千个助手丢到你面前。某个具体文件夹里如果有你想收的便携软件，最靠谱的办法还是把它加进 `sources.txt`。
 
@@ -105,7 +109,7 @@
 
 ## 数据都在哪
 
-优先放 exe 旁边的 `data\`。那里不可写时才去 `%LOCALAPPDATA%\SoftQuick\data`。也可以用 `--data-dir` 指定，或者设环境变量 `SOFTQUICK_DATA_DIR`。
+优先放 exe 旁边的 `data\`。那里不可写时才去 `%LOCALAPPDATA%\Woodnote\data`。也可以用 `--data-dir` 指定，或者设环境变量 `WOODNOTE_DATA_DIR`。
 
 | 文件 | 放的是什么 |
 | --- | --- |
@@ -150,15 +154,15 @@ cargo run --example import_legacy -- <旧清单.tsv> <data目录>
 cargo test --all-targets         # 77 个测试
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo build --release            # 生成 target\release\softquick.exe
+cargo build --release            # 生成 target\release\woodnote.exe
 ```
 
 平时运行：
 
 ```powershell
-softquick.exe
-softquick.exe --data-dir D:\Some\Dir
-softquick.exe --data-dir D:\Some\Dir --no-scan   # 只看已有数据，不启动扫描
+woodnote.exe
+woodnote.exe --data-dir D:\Some\Dir
+woodnote.exe --data-dir D:\Some\Dir --no-scan   # 只看已有数据，不启动扫描
 ```
 
 想先看看界面又不想动自己的台账，可以生成仓库里的虚构演示数据：
@@ -195,9 +199,9 @@ cargo run --release -- --data-dir .\demo-data --no-scan
 
 ## 版本号怎么算
 
-现在是 `0.2.0-preview.1`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览。
+现在是 `0.2.0-preview.2`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览。
 
-- 同一批预览里的小修小补：`0.2.0-preview.2`、`.3`。
+- 同一批预览里的小修小补：往后排 `0.2.0-preview.3`、`.4`。
 - 这批改稳了，去掉后缀发 `0.2.0`。
 - 又加了一批新东西或者改了原来的操作习惯：升到 `0.3.0-preview.1`，后面同理。
 - 只有核心功能、操作和数据兼容性都稳定了，才叫 `1.0.0`。

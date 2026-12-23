@@ -15,6 +15,6 @@ mod winapp;
 fn main() {
     let dir = winapp::resolve_data_dir();
     if let Err(e) = winapp::run(dir) {
-        eprintln!("软件速查启动失败：{e}");
+        eprintln!("木笺启动失败：{e}");
     }
 }

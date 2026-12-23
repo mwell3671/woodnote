@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn unreadable_root_is_reported_as_partial_not_as_a_complete_empty_directory() {
-        let missing = std::env::temp_dir().join("softquick-does-not-exist-start-menu-root");
+        let missing = std::env::temp_dir().join("woodnote-does-not-exist-start-menu-root");
         let (items, complete) = scan_roots_checked(&[missing]);
         assert!(items.is_empty());
         assert!(!complete);

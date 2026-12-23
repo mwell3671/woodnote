@@ -10,11 +10,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use softquick::app::App;
-use softquick::scan::deep::{self, DeepProgress};
-use softquick::scan::{portable, registry, start_menu, steam, store_apps, ScanBatch, SourceStatus};
-use softquick::settings::{CanvasMode, ViewMode};
-use softquick::ui::layout::LayoutKind;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -24,9 +19,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use woodnote::app::App;
+use woodnote::scan::deep::{self, DeepProgress};
+use woodnote::scan::{portable, registry, start_menu, steam, store_apps, ScanBatch, SourceStatus};
+use woodnote::settings::{CanvasMode, ViewMode};
+use woodnote::ui::layout::LayoutKind;
 
 use crate::gdi::{BackBuffer, GdiPlus};
-use softquick::ui::theme::WARM;
+use woodnote::ui::theme::WARM;
 
 pub const IDC_SEARCH: i32 = 101;
 pub const IDC_EDITOR: i32 = 102;
@@ -114,7 +114,7 @@ pub struct ScanResult {
 pub enum DeepMsg {
     Progress(DeepProgress),
     Done {
-        items: Vec<softquick::model::AppItem>,
+        items: Vec<woodnote::model::AppItem>,
         elapsed_ms: u128,
         cancelled: bool,
     },
@@ -177,15 +177,23 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn colorref(rgb: softquick::ui::theme::Rgb) -> COLORREF {
+fn colorref(rgb: woodnote::ui::theme::Rgb) -> COLORREF {
     COLORREF((rgb.0 as u32) | ((rgb.1 as u32) << 8) | ((rgb.2 as u32) << 16))
 }
 
 pub fn resolve_data_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("SOFTQUICK_DATA_DIR") {
-        if !d.trim().is_empty() {
-            return PathBuf::from(d);
-        }
+    // WOODNOTE_DATA_DIR is the current name. SOFTQUICK_DATA_DIR keeps existing scripts and
+    // older hand-written launchers working after the rename.
+    let configured = std::env::var("WOODNOTE_DATA_DIR")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+        .or_else(|| {
+            std::env::var("SOFTQUICK_DATA_DIR")
+                .ok()
+                .filter(|d| !d.trim().is_empty())
+        });
+    if let Some(d) = configured {
+        return PathBuf::from(d);
     }
     let args: Vec<String> = std::env::args().collect();
     for i in 0..args.len() {
@@ -213,7 +221,13 @@ pub fn resolve_data_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    base.join("SoftQuick").join("data")
+    let current = base.join("Woodnote").join("data");
+    let legacy = base.join("SoftQuick").join("data");
+    if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
 }
 
 pub fn run(data_dir: PathBuf) -> Result<(), String> {
@@ -280,7 +294,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
     unsafe {
         let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let hinstance = HINSTANCE(hinst.0);
-        let class_name = windows::core::w!("SoftQuickMainWindow");
+        let class_name = windows::core::w!("WoodnoteMainWindow");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
@@ -302,7 +316,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
             x = ((sw - w) / 2).max(0);
             y = ((sh - h) / 2).max(0);
         }
-        let title = wide("软件速查 · SoftQuick");
+        let title = wide("木笺 · Woodnote");
         let hwnd = match CreateWindowExW(
             WS_EX_APPWINDOW,
             class_name,
@@ -339,6 +353,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         }
         let _ = UpdateWindow(hwnd);
         let demo = std::env::args().any(|a| a == "--no-scan")
+            || std::env::var_os("WOODNOTE_NO_SCAN").is_some()
             || std::env::var_os("SOFTQUICK_NO_SCAN").is_some();
         if demo {
             (*ptr).set_status("本地示例清单 · 所有数据只保存在这台电脑", false);
@@ -445,10 +460,10 @@ impl WinApp {
         let ph = pixel_h.max(1);
         self.pixel_w = pw;
         self.pixel_h = ph;
-        let scale = softquick::ui::viewport::responsive_scale(pw, ph);
+        let scale = woodnote::ui::viewport::responsive_scale(pw, ph);
         let old = self.ui_scale;
         self.ui_scale = scale;
-        let (lw, lh) = softquick::ui::viewport::logical_size(pw, ph, scale);
+        let (lw, lh) = woodnote::ui::viewport::logical_size(pw, ph, scale);
         self.client_w = lw;
         self.client_h = lh;
         let changed = (scale - old).abs() > 0.001;
@@ -506,7 +521,7 @@ impl WinApp {
     }
 
     fn logical_rect_to_px(&self, r: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
-        softquick::ui::viewport::physical_rect(r, self.ui_scale)
+        woodnote::ui::viewport::physical_rect(r, self.ui_scale)
     }
 
     fn reposition_native_children(&self) {
@@ -810,7 +825,7 @@ impl WinApp {
         let (tx, rx) = channel();
         self.scan_rx = Some(rx);
         let handle = std::thread::Builder::new()
-            .name("softquick-scan".into())
+            .name("woodnote-scan".into())
             .spawn(move || {
                 let t0 = Instant::now();
                 let mut batch = ScanBatch::default();
@@ -909,15 +924,15 @@ impl WinApp {
             .filter(|i| {
                 !matches!(
                     i.kind,
-                    softquick::model::ItemKind::Other
-                        | softquick::model::ItemKind::StoreApp
-                        | softquick::model::ItemKind::Steam
+                    woodnote::model::ItemKind::Other
+                        | woodnote::model::ItemKind::StoreApp
+                        | woodnote::model::ItemKind::Steam
                 )
             })
-            .map(|i| softquick::merge::normalize_path(&i.target))
+            .map(|i| woodnote::merge::normalize_path(&i.target))
             .collect();
         let handle = std::thread::Builder::new()
-            .name("softquick-deep".into())
+            .name("woodnote-deep".into())
             .spawn(move || {
                 let t0 = Instant::now();
                 let drives = deep::fixed_drives();
@@ -970,7 +985,7 @@ impl WinApp {
                     let refit_after_scan = self.auto_fit;
                     self.auto_fit = false;
                     let complete = res.batch.statuses.iter().all(|s| s.error.is_none());
-                    let report = softquick::merge::merge_scan_with_completeness(
+                    let report = woodnote::merge::merge_scan_with_completeness(
                         &mut self.core.catalog,
                         res.batch.live,
                         res.batch.records,
@@ -1039,7 +1054,7 @@ impl WinApp {
                             self.set_status("全盘深挖已取消，未写入任何候选", false);
                         } else {
                             let report =
-                                softquick::merge::merge_deep_scan(&mut self.core.catalog, items);
+                                woodnote::merge::merge_deep_scan(&mut self.core.catalog, items);
                             let total_pending = self
                                 .core
                                 .catalog

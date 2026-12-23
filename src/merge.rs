@@ -898,7 +898,7 @@ mod tests {
 
     #[test]
     fn stale_pinned_year_alias_is_rebound_and_args_survive() {
-        let dir = std::env::temp_dir().join(format!("softquick_rebind_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("woodnote_rebind_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let exe = dir.join("WINWORD.EXE");
         std::fs::write(&exe, b"stub").unwrap();
@@ -928,7 +928,7 @@ mod tests {
 
     #[test]
     fn risky_non_office_year_alias_is_not_silently_rebound() {
-        let dir = std::env::temp_dir().join(format!("softquick_alias_safe_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("woodnote_alias_safe_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let exe = dir.join("WidgetNext.exe");
         std::fs::write(&exe, b"stub").unwrap();

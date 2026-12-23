@@ -2,9 +2,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use softquick::catalog::Catalog;
-use softquick::merge::{merge_deep_scan, normalize_path};
-use softquick::scan::deep;
+use woodnote::catalog::Catalog;
+use woodnote::merge::{merge_deep_scan, normalize_path};
+use woodnote::scan::deep;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -14,11 +14,11 @@ fn main() {
     } else {
         deep::fixed_drives()
     };
-    // Point SOFTQUICK_DATA_DIR at the ledger you want to probe; default is .\data.
-    let data_dir = std::env::var_os("SOFTQUICK_DATA_DIR")
+    // Point WOODNOTE_DATA_DIR at the ledger you want to probe; default is .\data.
+    let data_dir = std::env::var_os("WOODNOTE_DATA_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("data"));
-    let portable = softquick::scan::portable::load_sources(&data_dir.join("sources.txt"));
+    let portable = woodnote::scan::portable::load_sources(&data_dir.join("sources.txt"));
     let catalog = Catalog::load_or_default(&data_dir.join("catalog.tsv")).unwrap_or_default();
     let known: std::collections::HashSet<String> = catalog
         .items
@@ -27,9 +27,9 @@ fn main() {
             !i.target.is_empty()
                 && !matches!(
                     i.kind,
-                    softquick::model::ItemKind::Other
-                        | softquick::model::ItemKind::StoreApp
-                        | softquick::model::ItemKind::Steam
+                    woodnote::model::ItemKind::Other
+                        | woodnote::model::ItemKind::StoreApp
+                        | woodnote::model::ItemKind::Steam
                 )
         })
         .map(|i| normalize_path(&i.target))

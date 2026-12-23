@@ -1,6 +1,6 @@
-use softquick::catalog::Catalog;
-use softquick::merge::merge_scan;
-use softquick::scan::{registry, start_menu, steam, store_apps};
+use woodnote::catalog::Catalog;
+use woodnote::merge::merge_scan;
+use woodnote::scan::{registry, start_menu, steam, store_apps};
 
 fn main() {
     let t0 = std::time::Instant::now();

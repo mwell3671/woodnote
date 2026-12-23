@@ -1,17 +1,17 @@
 #![allow(dead_code)]
 use std::collections::HashMap;
 
-use softquick::model::ItemKind;
-use softquick::settings::{CanvasMode, ViewMode};
-use softquick::ui::layout::LayoutKind;
-use softquick::ui::physics::{edge_controls, rect_edge_anchors, Vec2};
-use softquick::ui::theme::{Rgb, WARM};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, PAINTSTRUCT};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowTextLengthW, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
 };
+use woodnote::model::ItemKind;
+use woodnote::settings::{CanvasMode, ViewMode};
+use woodnote::ui::layout::LayoutKind;
+use woodnote::ui::physics::{edge_controls, rect_edge_anchors, Vec2};
+use woodnote::ui::theme::{Rgb, WARM};
 
 use super::{Action, DragDomain, EditorKind, HitRegion, WinApp};
 use crate::gdi::BackBuffer;
@@ -199,7 +199,7 @@ impl WinApp {
         let mut total = 0.0f32;
         for r in &self.core.rows {
             let rh = match r.kind {
-                softquick::ui::outline::RowKind::App => OUTLINE_ROW_APP,
+                woodnote::ui::outline::RowKind::App => OUTLINE_ROW_APP,
                 _ => OUTLINE_ROW_FOLDER,
             };
             heights.push(rh);
@@ -257,7 +257,7 @@ impl WinApp {
                 }
                 let cy = top + rh * 0.5;
                 match row.kind {
-                    softquick::ui::outline::RowKind::Root => {
+                    woodnote::ui::outline::RowKind::Root => {
                         let x = row_x + 18.0;
                         g.fill_ellipse(x, cy - 8.0, 16.0, 16.0, WARM.root_fill.argb(240));
                         g.fill_ellipse(x + 6.2, cy - 3.6, 3.6, 3.6, WARM.root_text.argb(235));
@@ -299,7 +299,7 @@ impl WinApp {
                             1,
                         );
                     }
-                    softquick::ui::outline::RowKind::Folder => {
+                    woodnote::ui::outline::RowKind::Folder => {
                         let depth = row.depth.max(1);
                         let x0 = row_x + 18.0 + (depth as f32 - 1.0) * OUTLINE_INDENT;
                         // ancestor guide lines
@@ -365,7 +365,7 @@ impl WinApp {
                             1,
                         );
                     }
-                    softquick::ui::outline::RowKind::App => {
+                    woodnote::ui::outline::RowKind::App => {
                         let depth = row.depth.max(1);
                         let x0 = row_x + 18.0 + (depth as f32 - 1.0) * OUTLINE_INDENT;
                         for d in 1..depth {
@@ -1294,7 +1294,7 @@ impl WinApp {
             by + 14.0,
             86.0,
             26.0,
-            "软件速查",
+            "木笺",
             16.0,
             WARM.ink,
             255,
@@ -1307,7 +1307,7 @@ impl WinApp {
                 by + 19.0,
                 76.0,
                 18.0,
-                "SOFTQUICK",
+                "WOODNOTE",
                 9.4,
                 WARM.muted,
                 190,
@@ -1745,7 +1745,7 @@ impl WinApp {
             by + 14.0,
             86.0,
             25.0,
-            "软件速查",
+            "木笺",
             16.5,
             WARM.ink,
             255,

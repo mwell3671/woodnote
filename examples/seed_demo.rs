@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use softquick::catalog::Catalog;
-use softquick::folders::FolderTree;
-use softquick::model::{AppItem, ItemKind};
+use woodnote::catalog::Catalog;
+use woodnote::folders::FolderTree;
+use woodnote::model::{AppItem, ItemKind};
 
 fn main() {
     let dir = PathBuf::from(

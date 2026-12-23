@@ -1,4 +1,4 @@
-"""Generate the SoftQuick app icon (terracotta seal + cream branch constellation)."""
+"""Generate the Woodnote app icon (terracotta seal + cream branch constellation)."""
 from PIL import Image, ImageDraw
 
 S = 1024

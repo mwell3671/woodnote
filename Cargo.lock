@@ -72,14 +72,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "softquick"
-version = "0.2.0-preview.1"
-dependencies = [
- "windows",
- "winresource",
-]
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -277,4 +269,12 @@ checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
 dependencies = [
  "toml",
  "version_check",
+]
+
+[[package]]
+name = "woodnote"
+version = "0.2.0-preview.2"
+dependencies = [
+ "windows",
+ "winresource",
 ]

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use softquick::catalog::Catalog;
-use softquick::folders::FolderTree;
-use softquick::tsv::read_tsv;
+use woodnote::catalog::Catalog;
+use woodnote::folders::FolderTree;
+use woodnote::tsv::read_tsv;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

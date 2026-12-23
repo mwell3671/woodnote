@@ -320,7 +320,11 @@ fn walk(
         let fname_os = p.file_name().unwrap_or_default();
         let fname = fname_os.to_string_lossy();
         let lower = fname.to_ascii_lowercase();
-        if lower == "softquick.exe" || fname == "软件速查.exe" {
+        if matches!(lower.as_str(), "woodnote.exe" | "softquick.exe")
+            || fname == "木笺.exe"
+            || fname == "软件速查.exe"
+        {
+            // Skip this app under both its current and pre-rename executable names.
             continue;
         }
         if !lower.ends_with(".exe") || meta.len() < 20 * 1024 {
@@ -465,7 +469,7 @@ mod tests {
         // GitHub's Windows runners put %TEMP% inside AppData, which deep scan deliberately skips.
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
-            .join("softquick-test-tmp")
+            .join("woodnote-test-tmp")
             .join(format!("deep_{name}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

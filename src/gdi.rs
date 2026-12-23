@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::GdiPlus::*;
 
-use softquick::ui::theme::Rgb;
+use woodnote::ui::theme::Rgb;
 
 pub struct GdiPlus {
     token: usize,
