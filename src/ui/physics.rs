@@ -1,0 +1,1145 @@
+use std::collections::HashMap;
+
+use super::layout::{Layout, LayoutKind};
+use crate::folders::ROOT;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vec2 {
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+const NODE_K: f32 = 104.0;
+const NODE_C: f32 = 13.0;
+/// Newly revealed cards use a lighter, quicker under-damped spring so they visibly pop out
+/// of their parent, overshoot a little and settle, then return to the calm NODE_K/NODE_C.
+const SPROUT_K: f32 = 250.0;
+const SPROUT_C: f32 = 15.5;
+/// Total window over which a newly expanded group emerges (seconds).
+const SPROUT_WINDOW: f32 = 0.42;
+const EDGE_K: f32 = 96.0;
+const EDGE_C: f32 = 10.8;
+pub const EDGE_PARTICLES: usize = 8;
+const MAX_STEP: f32 = 1.0 / 120.0;
+
+#[derive(Clone, Debug)]
+pub struct NodeSpring {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub target: Vec2,
+    pub depth: usize,
+    pub kind: LayoutKind,
+    pub w: f32,
+    pub h: f32,
+    /// Seconds until this newly revealed node is allowed to appear. Zero for ordinary nodes.
+    pub spawn_delay: f32,
+    /// True only during the lively pop-out phase after birth.
+    pub sprouting: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct EdgeSpring {
+    pub from: String,
+    pub to: String,
+    pub points: Vec<Vec2>,
+    pub vels: Vec<Vec2>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Jelly {
+    pub nodes: HashMap<String, NodeSpring>,
+    pub edges: Vec<EdgeSpring>,
+    /// Anchor node of the active direct-manipulation gesture.
+    pub drag_key: Option<String>,
+    /// Anchor plus every visible descendant dragged rigidly with it.
+    pub drag_group: Vec<String>,
+    drag_origins: HashMap<String, Vec2>,
+    drag_target: Vec2,
+    active: bool,
+}
+
+fn cubic(p0: Vec2, c1: Vec2, c2: Vec2, p3: Vec2, t: f32) -> Vec2 {
+    let u = 1.0 - t;
+    let a = u * u * u;
+    let b = 3.0 * u * u * t;
+    let c = 3.0 * u * t * t;
+    let d = t * t * t;
+    Vec2::new(
+        a * p0.x + b * c1.x + c * c2.x + d * p3.x,
+        a * p0.y + b * c1.y + c * c2.y + d * p3.y,
+    )
+}
+
+/// Direction-aware cubic controls. The tangent follows the parent→child ray, so diagonal fan
+/// branches flow naturally and a temporary backwards tether during a drag still stays smooth.
+pub fn edge_controls(from: Vec2, to: Vec2) -> (Vec2, Vec2) {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist < 1.0 {
+        return (from, to);
+    }
+    let (ux, uy) = (dx / dist, dy / dist);
+    let handle = (dist * 0.34).clamp(32.0, 170.0);
+    // Petal-like bow: rays above the horizontal axis bow gently down toward it, rays below
+    // bow up. The coefficient is continuous through zero, so dragging across the axis is smooth.
+    let bend = -uy * (dist * 0.11).min(36.0);
+    let ox = -uy * bend;
+    let oy = ux * bend;
+    (
+        Vec2::new(from.x + ux * handle + ox, from.y + uy * handle + oy),
+        Vec2::new(to.x - ux * handle + ox, to.y - uy * handle + oy),
+    )
+}
+
+fn edge_baseline_at(from: Vec2, to: Vec2, t: f32) -> Vec2 {
+    let (c1, c2) = edge_controls(from, to);
+    cubic(from, c1, c2, to, t)
+}
+
+/// Intersect the ray from a rectangle's centre toward a target point with its boundary.
+pub fn rect_boundary_toward(rect: (f32, f32, f32, f32), toward: Vec2) -> Vec2 {
+    let (x, y, w, h) = rect;
+    let center = Vec2::new(x + w * 0.5, y + h * 0.5);
+    let dx = toward.x - center.x;
+    let dy = toward.y - center.y;
+    if dx.abs() < 0.001 && dy.abs() < 0.001 {
+        return Vec2::new(x + w, center.y);
+    }
+    let tx = if dx.abs() > 0.001 {
+        w * 0.5 / dx.abs()
+    } else {
+        f32::INFINITY
+    };
+    let ty = if dy.abs() > 0.001 {
+        h * 0.5 / dy.abs()
+    } else {
+        f32::INFINITY
+    };
+    let s = tx.min(ty);
+    Vec2::new(center.x + dx * s, center.y + dy * s)
+}
+
+/// Edge endpoints on the facing boundaries of two axis-aligned cards, independent of whether
+/// the branch grows right, diagonally up or diagonally down.
+pub fn rect_edge_anchors(
+    parent: (f32, f32, f32, f32),
+    child: (f32, f32, f32, f32),
+) -> (Vec2, Vec2) {
+    let pc = Vec2::new(parent.0 + parent.2 * 0.5, parent.1 + parent.3 * 0.5);
+    let cc = Vec2::new(child.0 + child.2 * 0.5, child.1 + child.3 * 0.5);
+    if (cc.x - pc.x).abs() < 0.001 && (cc.y - pc.y).abs() < 0.001 {
+        return (
+            Vec2::new(parent.0 + parent.2, pc.y),
+            Vec2::new(child.0, cc.y),
+        );
+    }
+    (
+        rect_boundary_toward(parent, cc),
+        rect_boundary_toward(child, pc),
+    )
+}
+
+fn baseline_between_nodes(a: &NodeSpring, b: &NodeSpring, t: f32) -> Vec2 {
+    let (from, to) = rect_edge_anchors((a.pos.x, a.pos.y, a.w, a.h), (b.pos.x, b.pos.y, b.w, b.h));
+    edge_baseline_at(from, to, t)
+}
+
+/// Taut, rest-state line points (endpoints + interior samples) for edit mode and
+/// for edges whose life-mode particle cache is unavailable.
+pub fn baseline_points(from: Vec2, to: Vec2) -> Vec<Vec2> {
+    let mut pts = Vec::with_capacity(EDGE_PARTICLES + 2);
+    pts.push(from);
+    for i in 0..EDGE_PARTICLES {
+        let t = (i + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
+        pts.push(edge_baseline_at(from, to, t));
+    }
+    pts.push(to);
+    pts
+}
+
+impl Jelly {
+    pub fn new(layout: &Layout) -> Self {
+        let mut j = Self {
+            nodes: HashMap::new(),
+            edges: Vec::new(),
+            drag_key: None,
+            drag_group: Vec::new(),
+            drag_origins: HashMap::new(),
+            drag_target: Vec2::default(),
+            active: false,
+        };
+        j.sync_layout(layout, false);
+        j.snap(layout);
+        j
+    }
+
+    /// Update targets and topology after a layout recalculation. Existing nodes keep their
+    /// visual position and velocity so drops, reflows and expansions spring into place.
+    pub fn sync_layout(&mut self, layout: &Layout, keep_motion: bool) {
+        let mut new_nodes: HashMap<String, NodeSpring> = HashMap::new();
+        let mut changed = self.nodes.len() != layout.nodes.len();
+        let new_count = layout
+            .nodes
+            .iter()
+            .filter(|n| !self.nodes.contains_key(&n.key))
+            .count();
+        let stagger = if new_count <= 1 {
+            0.0
+        } else {
+            (SPROUT_WINDOW / (new_count - 1) as f32).clamp(0.010, 0.040)
+        };
+        let mut new_order = 0usize;
+        for n in &layout.nodes {
+            let target = Vec2::new(n.x, n.y);
+            if let Some(old) = self.nodes.get(&n.key) {
+                let mut m = old.clone();
+                if (old.target.x - target.x).abs() > 0.01
+                    || (old.target.y - target.y).abs() > 0.01
+                    || old.w != n.w
+                    || old.h != n.h
+                    || old.depth != n.depth
+                {
+                    changed = true;
+                }
+                m.target = target;
+                m.depth = n.depth;
+                m.kind = n.kind;
+                m.w = n.w;
+                m.h = n.h;
+                if !keep_motion {
+                    m.pos = target;
+                    m.vel = Vec2::default();
+                    m.spawn_delay = 0.0;
+                    m.sprouting = false;
+                }
+                new_nodes.insert(n.key.clone(), m);
+            } else {
+                changed = true;
+                // A newly revealed child is born at its parent's current centre. When a whole
+                // subtree is revealed, newly built parents already sit at the same origin, so
+                // descendants emerge from the same focal folder. Pending nodes are invisible.
+                let birth = if keep_motion {
+                    n.parent
+                        .as_ref()
+                        .and_then(|pk| new_nodes.get(pk))
+                        .map(|p| {
+                            Vec2::new(
+                                p.pos.x + p.w * 0.5 - n.w * 0.5,
+                                p.pos.y + p.h * 0.5 - n.h * 0.5,
+                            )
+                        })
+                        .unwrap_or(target)
+                } else {
+                    target
+                };
+                let delay = if keep_motion {
+                    new_order as f32 * stagger
+                } else {
+                    0.0
+                };
+                new_order += 1;
+                new_nodes.insert(
+                    n.key.clone(),
+                    NodeSpring {
+                        pos: birth,
+                        vel: Vec2::default(),
+                        target,
+                        depth: n.depth,
+                        kind: n.kind,
+                        w: n.w,
+                        h: n.h,
+                        spawn_delay: delay,
+                        sprouting: keep_motion,
+                    },
+                );
+            }
+        }
+        self.nodes = new_nodes;
+        if self.edges.len() != layout.edges.len() {
+            changed = true;
+        }
+        let mut old_edges: HashMap<String, EdgeSpring> = self
+            .edges
+            .drain(..)
+            .map(|e| (format!("{}\u{1f}{}", e.from, e.to), e))
+            .collect();
+        for e in &layout.edges {
+            let key = format!("{}\u{1f}{}", e.from, e.to);
+            if let Some(old) = old_edges.remove(&key) {
+                self.edges.push(old);
+            } else {
+                changed = true;
+                let a = self.nodes.get(&e.from);
+                let b = self.nodes.get(&e.to);
+                let mut points = Vec::with_capacity(EDGE_PARTICLES);
+                for i in 0..EDGE_PARTICLES {
+                    let t = (i + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
+                    points.push(match (a, b) {
+                        (Some(a), Some(b)) => baseline_between_nodes(a, b, t),
+                        _ => Vec2::default(),
+                    });
+                }
+                self.edges.push(EdgeSpring {
+                    from: e.from.clone(),
+                    to: e.to.clone(),
+                    points,
+                    vels: vec![Vec2::default(); EDGE_PARTICLES],
+                });
+            }
+        }
+        if self
+            .drag_key
+            .as_ref()
+            .is_some_and(|k| !self.nodes.contains_key(k))
+        {
+            self.drag_key = None;
+            self.drag_group.clear();
+            self.drag_origins.clear();
+        }
+        self.drag_group.retain(|k| self.nodes.contains_key(k));
+        if keep_motion && changed {
+            // Reflow after search/collapse/refresh/insert may arrive while the previous spring
+            // motion has already settled. Wake the integrator so nodes actually travel to their
+            // new targets instead of freezing at stale coordinates.
+            self.active = true;
+        }
+    }
+
+    /// Immediately place every node and line at its rest state.
+    pub fn snap(&mut self, layout: &Layout) {
+        self.drag_key = None;
+        self.drag_group.clear();
+        self.drag_origins.clear();
+        for n in &layout.nodes {
+            if let Some(s) = self.nodes.get_mut(&n.key) {
+                s.pos = Vec2::new(n.x, n.y);
+                s.vel = Vec2::default();
+                s.spawn_delay = 0.0;
+                s.sprouting = false;
+            }
+        }
+        for (i, e) in self.edges.iter_mut().enumerate() {
+            if let Some(le) = layout.edges.get(i) {
+                if let (Some(a), Some(b)) = (self.nodes.get(&le.from), self.nodes.get(&le.to)) {
+                    for (k, pt) in e.points.iter_mut().enumerate() {
+                        let t = (k + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
+                        *pt = baseline_between_nodes(a, b, t);
+                    }
+                }
+                e.vels.iter_mut().for_each(|v| *v = Vec2::default());
+            }
+        }
+        self.active = false;
+    }
+
+    pub fn begin_drag(&mut self, key: &str, pointer_world: Vec2, grab_offset: Vec2) {
+        self.begin_drag_group(&[key.to_string()], pointer_world, grab_offset);
+    }
+
+    /// Start a direct-manipulation gesture. Every key moves rigidly with the anchor, starting
+    /// immediately on this input event — no timer tick is needed for the cards to follow.
+    pub fn begin_drag_group(&mut self, keys: &[String], pointer_world: Vec2, grab_offset: Vec2) {
+        let Some(anchor) = keys.first() else { return };
+        if !self.nodes.contains_key(anchor) {
+            return;
+        }
+        self.drag_key = Some(anchor.clone());
+        self.drag_group.clear();
+        self.drag_origins.clear();
+        for key in keys {
+            if let Some(node) = self.nodes.get(key) {
+                self.drag_group.push(key.clone());
+                self.drag_origins.insert(key.clone(), node.pos);
+            }
+        }
+        self.move_drag_group(pointer_world, grab_offset);
+    }
+
+    fn move_drag_group(&mut self, pointer_world: Vec2, grab_offset: Vec2) {
+        let Some(anchor) = self.drag_key.clone() else {
+            return;
+        };
+        let Some(origin) = self.drag_origins.get(&anchor).copied() else {
+            return;
+        };
+        self.drag_target = Vec2::new(
+            pointer_world.x - grab_offset.x,
+            pointer_world.y - grab_offset.y,
+        );
+        let dx = self.drag_target.x - origin.x;
+        let dy = self.drag_target.y - origin.y;
+        for key in &self.drag_group {
+            let Some(&base) = self.drag_origins.get(key) else {
+                continue;
+            };
+            if let Some(node) = self.nodes.get_mut(key) {
+                node.pos = Vec2::new(base.x + dx, base.y + dy);
+                node.vel = Vec2::default();
+            }
+        }
+        self.active = true;
+    }
+
+    pub fn update_drag(&mut self, pointer_world: Vec2, grab_offset: Vec2) {
+        if self.drag_key.is_some() {
+            self.move_drag_group(pointer_world, grab_offset);
+        }
+    }
+
+    pub fn end_drag(&mut self) {
+        self.drag_key = None;
+        self.drag_group.clear();
+        self.drag_origins.clear();
+        self.active = true;
+    }
+
+    pub fn is_dragging(&self, key: &str) -> bool {
+        self.drag_group.iter().any(|k| k == key)
+    }
+
+    pub fn node_pos(&self, key: &str) -> Option<Vec2> {
+        self.nodes
+            .get(key)
+            .filter(|n| n.spawn_delay <= 0.0)
+            .map(|n| n.pos)
+    }
+
+    /// Pending-to-emerge nodes are neither painted nor hit-testable.
+    pub fn node_visible(&self, key: &str) -> bool {
+        self.nodes.get(key).is_some_and(|n| n.spawn_delay <= 0.0)
+    }
+
+    /// Points for edge `i` from rendered node positions through its spring particles.
+    pub fn edge_points(&self, i: usize) -> Vec<Vec2> {
+        let Some(e) = self.edges.get(i) else {
+            return Vec::new();
+        };
+        let Some(a) = self.nodes.get(&e.from) else {
+            return Vec::new();
+        };
+        let Some(b) = self.nodes.get(&e.to) else {
+            return Vec::new();
+        };
+        if a.spawn_delay > 0.0 || b.spawn_delay > 0.0 {
+            return Vec::new();
+        }
+        let mut pts = Vec::with_capacity(EDGE_PARTICLES + 2);
+        let (from, to) =
+            rect_edge_anchors((a.pos.x, a.pos.y, a.w, a.h), (b.pos.x, b.pos.y, b.w, b.h));
+        pts.push(from);
+        pts.extend(e.points.iter().copied());
+        pts.push(to);
+        pts
+    }
+
+    /// Add a small, depth-graded inertial kick when the user moves the camera.
+    pub fn apply_pan_inertia(&mut self, delta_cam_px: Vec2, zoom: f32) {
+        if delta_cam_px.x == 0.0 && delta_cam_px.y == 0.0 {
+            return;
+        }
+        let z = zoom.max(0.4);
+        let dx = -delta_cam_px.x / z;
+        let dy = -delta_cam_px.y / z;
+        for (key, n) in self.nodes.iter_mut() {
+            if self.drag_group.iter().any(|k| k == key) || n.spawn_delay > 0.0 {
+                continue;
+            }
+            let factor = if key == ROOT {
+                0.0
+            } else {
+                (0.032 + n.depth as f32 * 0.012).min(0.085)
+            };
+            n.vel.x += dx * factor;
+            n.vel.y += dy * factor;
+        }
+        self.active = true;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    fn still(&self) -> bool {
+        if self.drag_key.is_some() {
+            return false;
+        }
+        for n in self.nodes.values() {
+            if n.spawn_delay > 0.0
+                || (n.pos.x - n.target.x).abs() > 0.08
+                || (n.pos.y - n.target.y).abs() > 0.08
+                || n.vel.x.abs() > 0.6
+                || n.vel.y.abs() > 0.6
+            {
+                return false;
+            }
+        }
+        for e in &self.edges {
+            for (k, p) in e.points.iter().enumerate() {
+                let v = &e.vels[k];
+                if v.x.abs() > 0.8 || v.y.abs() > 0.8 {
+                    return false;
+                }
+                let _ = p;
+            }
+        }
+        true
+    }
+
+    /// Advance the simulation by `dt` seconds using fixed substeps.
+    pub fn step(&mut self, dt: f32) {
+        if !self.active {
+            return;
+        }
+        let dt = dt.clamp(0.0, 0.05);
+        if dt <= 0.0 {
+            return;
+        }
+        let substeps = (dt / MAX_STEP).ceil().max(1.0) as usize;
+        let h = dt / substeps as f32;
+        for _ in 0..substeps {
+            // Free nodes spring to their rest targets. Cards under the pointer are already at
+            // their direct-manipulation positions and are left untouched until release.
+            let held: Vec<String> = self.drag_group.clone();
+            for (key, n) in self.nodes.iter_mut() {
+                if n.spawn_delay > 0.0 {
+                    // Waiting behind the parent: stays hidden until its turn to pop out.
+                    n.spawn_delay = (n.spawn_delay - h).max(0.0);
+                    n.vel = Vec2::default();
+                    continue;
+                }
+                if held.iter().any(|k| k == key) {
+                    continue;
+                }
+                let (k, c) = if n.sprouting {
+                    (SPROUT_K, SPROUT_C)
+                } else {
+                    (NODE_K, NODE_C)
+                };
+                let ax = (n.target.x - n.pos.x) * k - n.vel.x * c;
+                let ay = (n.target.y - n.pos.y) * k - n.vel.y * c;
+                n.vel.x += ax * h;
+                n.vel.y += ay * h;
+                n.pos.x += n.vel.x * h;
+                n.pos.y += n.vel.y * h;
+                if n.sprouting {
+                    let remaining = (n.target.x - n.pos.x).powi(2) + (n.target.y - n.pos.y).powi(2);
+                    let speed = n.vel.x.powi(2) + n.vel.y.powi(2);
+                    if remaining < 0.25 && speed < 0.30 {
+                        n.sprouting = false;
+                    }
+                }
+            }
+            // Edge particles chase the direction-aware baseline between the *current* rendered
+            // boundary anchors. This is what turns a dragged card into a soft, lagging tether.
+            let nodes = &self.nodes;
+            for e in self.edges.iter_mut() {
+                let Some(a) = nodes.get(&e.from) else {
+                    continue;
+                };
+                let Some(b) = nodes.get(&e.to) else { continue };
+                for k in 0..e.points.len() {
+                    let t = (k + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
+                    let base = baseline_between_nodes(a, b, t);
+                    let p = &mut e.points[k];
+                    let v = &mut e.vels[k];
+                    let ax = (base.x - p.x) * EDGE_K - v.x * EDGE_C;
+                    let ay = (base.y - p.y) * EDGE_K - v.y * EDGE_C;
+                    v.x += ax * h;
+                    v.y += ay * h;
+                    p.x += v.x * h;
+                    p.y += v.y * h;
+                }
+            }
+        }
+        if self.still() {
+            self.active = false;
+        }
+    }
+
+    pub fn set_active_for_wake(&mut self) {
+        self.active = true;
+    }
+}
+
+/// Soft inertial camera for panning and zooming the infinite canvas.
+#[derive(Clone, Debug)]
+pub struct CameraSpring {
+    pub x: f32,
+    pub y: f32,
+    pub tx: f32,
+    pub ty: f32,
+    vx: f32,
+    vy: f32,
+    pub zoom: f32,
+    pub tzoom: f32,
+    vz: f32,
+    active: bool,
+}
+
+impl CameraSpring {
+    pub fn new(x: f32, y: f32, zoom: f32) -> Self {
+        Self {
+            x,
+            y,
+            tx: x,
+            ty: y,
+            vx: 0.0,
+            vy: 0.0,
+            zoom,
+            tzoom: zoom,
+            vz: 0.0,
+            active: false,
+        }
+    }
+
+    pub fn set_target(&mut self, x: f32, y: f32) {
+        if (x - self.tx).abs() > 0.0001 || (y - self.ty).abs() > 0.0001 {
+            self.tx = x;
+            self.ty = y;
+            self.active = true;
+        }
+    }
+
+    pub fn pan_target_by(&mut self, dx: f32, dy: f32) {
+        self.tx += dx;
+        self.ty += dy;
+        self.active = true;
+    }
+
+    pub fn set_zoom_target(&mut self, z: f32) {
+        // Automated fit may go down to ~0.38 on dense multi-branch views; manual wheel still
+        // clamps its own requests to the friendlier 0.4..2.0 range in the input handler.
+        let z = z.clamp(0.2, 2.0);
+        if (z - self.tzoom).abs() > 0.0001 {
+            self.tzoom = z;
+            self.active = true;
+        }
+    }
+
+    pub fn jump_to(&mut self, x: f32, y: f32, zoom: f32) {
+        self.x = x;
+        self.y = y;
+        self.tx = x;
+        self.ty = y;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.zoom = zoom;
+        self.tzoom = zoom;
+        self.vz = 0.0;
+        self.active = false;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub fn step(&mut self, dt: f32) -> Vec2 {
+        if !self.active {
+            return Vec2::default();
+        }
+        let dt = dt.clamp(0.0, 0.05);
+        let substeps = (dt / MAX_STEP).ceil().max(1.0) as usize;
+        let h = dt / substeps as f32;
+        let old = Vec2::new(self.x, self.y);
+        let k = 78.0;
+        let c = 13.0;
+        let kz = 120.0;
+        let cz = 15.5;
+        for _ in 0..substeps {
+            let ax = (self.tx - self.x) * k - self.vx * c;
+            let ay = (self.ty - self.y) * k - self.vy * c;
+            self.vx += ax * h;
+            self.vy += ay * h;
+            self.x += self.vx * h;
+            self.y += self.vy * h;
+            let az = (self.tzoom - self.zoom) * kz - self.vz * cz;
+            self.vz += az * h;
+            self.zoom += self.vz * h;
+        }
+        self.zoom = self.zoom.clamp(0.2, 2.0);
+        if (self.x - self.tx).abs() < 0.02
+            && (self.y - self.ty).abs() < 0.02
+            && self.vx.abs() < 0.15
+            && self.vy.abs() < 0.15
+            && (self.zoom - self.tzoom).abs() < 0.0002
+            && self.vz.abs() < 0.001
+        {
+            self.x = self.tx;
+            self.y = self.ty;
+            self.vx = 0.0;
+            self.vy = 0.0;
+            self.zoom = self.tzoom;
+            self.vz = 0.0;
+            self.active = false;
+        }
+        Vec2::new(self.x - old.x, self.y - old.y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Catalog;
+    use crate::folders::FolderTree;
+    use crate::model::{AppItem, ItemKind};
+    use crate::ui::layout::compute_layout;
+    use crate::ui::theme::WARM;
+    use crate::view::{build_view, ViewOptions};
+
+    fn layout_with_one_app() -> Layout {
+        let mut tree = FolderTree::default_tree();
+        tree.set_expanded("cat01", true);
+        let mut c = Catalog::new();
+        c.insert_or_replace(AppItem {
+            id: "app".into(),
+            kind: ItemKind::Exe,
+            name: "Demo".into(),
+            folder_id: "cat01".into(),
+            target: r"C:\x.exe".into(),
+            args: String::new(),
+            notes: String::new(),
+            hidden: false,
+            pinned: true,
+            status: "normal".into(),
+            version: String::new(),
+            publisher: String::new(),
+            source: "t".into(),
+        });
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        compute_layout(&c, &tree, &v)
+    }
+
+    fn folder_layout_with_apps(expanded: bool) -> Layout {
+        let mut tree = FolderTree::default_tree();
+        tree.set_expanded("cat02", expanded);
+        let mut c = Catalog::new();
+        for (id, name) in [("a", "Alpha"), ("b", "Beta"), ("g", "Gamma")] {
+            c.insert_or_replace(AppItem {
+                id: id.into(),
+                kind: ItemKind::Exe,
+                name: name.into(),
+                folder_id: "cat02".into(),
+                target: format!(r"C:\{id}.exe"),
+                args: String::new(),
+                notes: String::new(),
+                hidden: false,
+                pinned: true,
+                status: "normal".into(),
+                version: String::new(),
+                publisher: String::new(),
+                source: "t".into(),
+            });
+        }
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        compute_layout(&c, &tree, &v)
+    }
+
+    #[test]
+    fn newly_expanded_children_are_hidden_then_pop_from_parent_with_overshoot_and_settle() {
+        let old = folder_layout_with_apps(false);
+        let expanded = folder_layout_with_apps(true);
+        let parent0 = old.node("cat02").unwrap().clone();
+        let mut j = Jelly::new(&old);
+        j.sync_layout(&expanded, true);
+        assert!(j.is_active());
+        // New cards start centred on their parent, not on their final radial destinations.
+        let center_parent = Vec2::new(parent0.x + parent0.w * 0.5, parent0.y + parent0.h * 0.5);
+        for id in ["a", "b", "g"] {
+            let n = j.nodes.get(id).unwrap();
+            let cx = n.pos.x + n.w * 0.5;
+            let cy = n.pos.y + n.h * 0.5;
+            assert!((cx - center_parent.x).abs() < 0.01 && (cy - center_parent.y).abs() < 0.01);
+            assert!(n.sprouting);
+            let target = j.nodes[id].target;
+            assert!((target.x - n.pos.x).abs() + (target.y - n.pos.y).abs() > 20.0);
+        }
+        // Staggered: first child may appear right away; later ones stay hidden and un-hittable.
+        assert!(j.node_pos("a").is_some());
+        assert!(j.node_pos("b").is_none());
+        assert!(j.node_pos("g").is_none());
+        assert!(!j.node_visible("g"));
+        let g_edge = j.edges.iter().position(|e| e.to == "g").unwrap();
+        assert!(
+            j.edge_points(g_edge).is_empty(),
+            "pending child must not draw an edge yet"
+        );
+        let a_edge = j.edges.iter().position(|e| e.to == "a").unwrap();
+        assert!(j.edge_points(a_edge).len() >= EDGE_PARTICLES + 2);
+        let start_a = j.node_pos("a").unwrap();
+        let target_a = j.nodes["a"].target;
+        let dx = target_a.x - start_a.x;
+        let dy = target_a.y - start_a.y;
+        let total = (dx * dx + dy * dy).sqrt().max(1.0);
+        let (ux, uy) = (dx / total, dy / total);
+        j.step(1.0 / 60.0);
+        let after = j.node_pos("a").unwrap();
+        let travelled = (after.x - start_a.x) * ux + (after.y - start_a.y) * uy;
+        assert!(
+            travelled > 0.1 && travelled < total,
+            "first frame should be mid-flight, got {travelled}/{total}"
+        );
+        // After a couple of frames the second child has appeared; eventually all emerge.
+        for _ in 0..4 {
+            j.step(1.0 / 60.0);
+        }
+        assert!(j.node_pos("b").is_some());
+        let mut max_progress = travelled;
+        for _ in 0..420 {
+            j.step(1.0 / 60.0);
+            if let Some(p) = j.node_pos("a") {
+                max_progress = max_progress.max((p.x - start_a.x) * ux + (p.y - start_a.y) * uy);
+            }
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(max_progress > total + 1.0, "new card should visibly overshoot its target: max={max_progress}, target distance={total}");
+        assert!(
+            max_progress < total * 1.35,
+            "pop should stay gentle, got overshoot {}",
+            max_progress - total
+        );
+        assert!(j.node_visible("g"));
+        assert!(
+            !j.is_active(),
+            "all sprouting nodes must settle and stop the timer"
+        );
+        for id in ["a", "b", "g"] {
+            let n = &j.nodes[id];
+            assert!(!n.sprouting);
+            assert!((n.pos.x - n.target.x).abs() < 0.1 && (n.pos.y - n.target.y).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn snap_and_motionless_sync_materialise_pending_children_immediately() {
+        let old = folder_layout_with_apps(false);
+        let expanded = folder_layout_with_apps(true);
+        let mut a = Jelly::new(&old);
+        a.sync_layout(&expanded, true);
+        assert!(a.node_pos("g").is_none());
+        a.snap(&expanded);
+        for id in ["a", "b", "g"] {
+            let n = &a.nodes[id];
+            assert!(!n.sprouting);
+            assert_eq!(n.spawn_delay, 0.0);
+            assert_eq!((n.pos.x, n.pos.y), (n.target.x, n.target.y));
+        }
+        assert!(!a.is_active());
+        let mut b = Jelly::new(&old);
+        b.sync_layout(&expanded, false);
+        for id in ["a", "b", "g"] {
+            assert!(b.node_visible(id));
+            assert!(!b.nodes[id].sprouting);
+        }
+        assert!(!b.is_active());
+    }
+
+    #[test]
+    fn smooth_camera_accepts_dense_fit_zoom_and_moves_gradually() {
+        let mut cam = CameraSpring::new(500.0, 300.0, 0.95);
+        cam.set_target(40.0, 70.0);
+        cam.set_zoom_target(0.38);
+        cam.step(1.0 / 60.0);
+        assert!(
+            cam.x < 500.0 && cam.x > 40.0,
+            "camera must not teleport: {}",
+            cam.x
+        );
+        assert!(
+            cam.zoom < 0.95 && cam.zoom > 0.38,
+            "zoom must ease: {}",
+            cam.zoom
+        );
+        for _ in 0..360 {
+            cam.step(1.0 / 60.0);
+            if !cam.is_active() {
+                break;
+            }
+        }
+        assert!(!cam.is_active());
+        assert!((cam.x - 40.0).abs() < 0.05 && (cam.y - 70.0).abs() < 0.05);
+        assert!((cam.zoom - 0.38).abs() < 0.002);
+    }
+
+    #[test]
+    fn dragged_node_follows_on_the_same_event_and_rebounds_with_soft_overshoot() {
+        let l = layout_with_one_app();
+        let rest = l.node("app").unwrap().x;
+        let mut j = Jelly::new(&l);
+        j.begin_drag("app", Vec2::new(rest + 200.0, 10.0), Vec2::new(10.0, 10.0));
+        let dragged = j.node_pos("app").unwrap().x;
+        assert!(
+            (dragged - (rest + 190.0)).abs() < 0.001,
+            "real card must be at the pointer immediately, before any timer tick; got {dragged}"
+        );
+        for _ in 0..20 {
+            j.step(1.0 / 60.0);
+        }
+        assert!(
+            (j.node_pos("app").unwrap().x - dragged).abs() < 0.001,
+            "held card stays hard under pointer while edges wobble"
+        );
+        j.end_drag();
+        let mut min_x = f32::INFINITY;
+        let mut crossed = false;
+        let mut pos_before = dragged;
+        for _ in 0..240 {
+            j.step(1.0 / 60.0);
+            let x = j.node_pos("app").unwrap().x;
+            min_x = min_x.min(x);
+            if x < rest - 0.3 && pos_before >= rest - 0.3 {
+                crossed = true;
+            }
+            pos_before = x;
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(crossed, "release must overshoot past rest slightly");
+        assert!(
+            rest - min_x < 25.0,
+            "overshoot must stay gentle, got {}",
+            rest - min_x
+        );
+        assert!(!j.is_active(), "simulation must stop after settling");
+        assert!((j.node_pos("app").unwrap().x - rest).abs() < 0.1);
+    }
+
+    #[test]
+    fn folder_drag_moves_its_visible_subtree_rigidly_on_the_same_event() {
+        let l = layout_with_one_app();
+        let folder0 = l.node("cat01").unwrap();
+        let app0 = l.node("app").unwrap();
+        let mut j = Jelly::new(&l);
+        let pointer = Vec2::new(folder0.x + 50.0 + 150.0, folder0.y + 25.0 + 95.0);
+        let grab = Vec2::new(50.0, 25.0);
+        j.begin_drag_group(&["cat01".into(), "app".into()], pointer, grab);
+        let folder1 = j.node_pos("cat01").unwrap();
+        let app1 = j.node_pos("app").unwrap();
+        let dx = 150.0;
+        let dy = 95.0;
+        assert!(
+            (folder1.x - (folder0.x + dx)).abs() < 0.01
+                && (folder1.y - (folder0.y + dy)).abs() < 0.01
+        );
+        assert!(
+            (app1.x - (app0.x + dx)).abs() < 0.01 && (app1.y - (app0.y + dy)).abs() < 0.01,
+            "child card must travel with its folder on the same event"
+        );
+        // A timer tick during the hold must not drag the real cards away from the pointer.
+        j.step(1.0 / 60.0);
+        assert!((j.node_pos("app").unwrap().x - app1.x).abs() < 0.001);
+        j.end_drag();
+        for _ in 0..500 {
+            j.step(1.0 / 60.0);
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(!j.is_active());
+        let back_folder = j.node_pos("cat01").unwrap();
+        let back_app = j.node_pos("app").unwrap();
+        assert!((back_folder.x - folder0.x).abs() < 0.1 && (back_folder.y - folder0.y).abs() < 0.1);
+        assert!((back_app.x - app0.x).abs() < 0.1 && (back_app.y - app0.y).abs() < 0.1);
+    }
+
+    #[test]
+    fn directional_edge_anchors_sit_on_card_boundaries() {
+        let parent = (0.0, 0.0, 180.0, 72.0);
+        for child in [
+            (500.0, -260.0, 224.0, 36.0),
+            (600.0, 320.0, 228.0, 52.0),
+            (520.0, 30.0, 224.0, 36.0),
+        ] {
+            let (a, b) = rect_edge_anchors(parent, child);
+            let on_boundary = |p: Vec2, r: (f32, f32, f32, f32)| {
+                let on_x = (p.x - r.0).abs() < 0.01 || (p.x - (r.0 + r.2)).abs() < 0.01;
+                let on_y = (p.y - r.1).abs() < 0.01 || (p.y - (r.1 + r.3)).abs() < 0.01;
+                p.x >= r.0 - 0.01
+                    && p.x <= r.0 + r.2 + 0.01
+                    && p.y >= r.1 - 0.01
+                    && p.y <= r.1 + r.3 + 0.01
+                    && (on_x || on_y)
+            };
+            assert!(
+                on_boundary(a, parent),
+                "parent anchor {a:?} not on boundary"
+            );
+            assert!(on_boundary(b, child), "child anchor {b:?} not on boundary");
+        }
+    }
+
+    #[test]
+    fn cancel_drag_returns_to_same_rest() {
+        let l = layout_with_one_app();
+        let rest = l.nodes.iter().find(|n| n.key == "app").unwrap().clone();
+        let mut j = Jelly::new(&l);
+        j.begin_drag(
+            "app",
+            Vec2::new(rest.x + 150.0, rest.y + 80.0),
+            Vec2::new(0.0, 0.0),
+        );
+        for _ in 0..15 {
+            j.step(1.0 / 60.0);
+        }
+        j.end_drag();
+        for _ in 0..300 {
+            j.step(1.0 / 60.0);
+            if !j.is_active() {
+                break;
+            }
+        }
+        let p = j.node_pos("app").unwrap();
+        assert!((p.x - rest.x).abs() < 0.1 && (p.y - rest.y).abs() < 0.1);
+    }
+
+    #[test]
+    fn frame_rate_independence_and_energy_decay() {
+        let l = layout_with_one_app();
+        let mut a = Jelly::new(&l);
+        let mut b = Jelly::new(&l);
+        for j in [&mut a, &mut b] {
+            j.begin_drag(
+                "app",
+                Vec2::new(l.node("app").unwrap().x + 160.0, 20.0),
+                Vec2::new(0.0, 0.0),
+            );
+            for _ in 0..12 {
+                j.step(1.0 / 60.0);
+            }
+            j.end_drag();
+        }
+        for _ in 0..30 {
+            a.step(1.0 / 60.0);
+        }
+        for _ in 0..120 {
+            b.step(1.0 / 240.0);
+        }
+        let pa = a.node_pos("app").unwrap();
+        let pb = b.node_pos("app").unwrap();
+        assert!(
+            (pa.x - pb.x).abs() < 1.2,
+            "60Hz vs 240Hz diverged: {} vs {}",
+            pa.x,
+            pb.x
+        );
+        for _ in 0..120 {
+            a.step(1.0 / 60.0);
+        }
+        let err = (a.node_pos("app").unwrap().x - l.node("app").unwrap().x).abs();
+        assert!(err < 0.15);
+        let _ = WARM;
+    }
+
+    #[test]
+    fn edge_particles_lag_when_endpoint_is_pulled_and_settle() {
+        let l = layout_with_one_app();
+        let mut j = Jelly::new(&l);
+        let before: Vec<Vec2> = j.edges.iter().flat_map(|e| e.points.clone()).collect();
+        j.begin_drag(
+            "app",
+            Vec2::new(l.node("app").unwrap().x - 120.0, 250.0),
+            Vec2::new(0.0, 0.0),
+        );
+        for _ in 0..18 {
+            j.step(1.0 / 60.0);
+        }
+        let max_move = j
+            .edges
+            .iter()
+            .flat_map(|e| e.points.iter())
+            .zip(before.iter())
+            .map(|(a, b)| ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt())
+            .fold(0.0f32, f32::max);
+        assert!(max_move > 1.0, "line should bend when endpoint moves");
+        // At least one particle should still be off the baseline during the pull.
+        let e = j.edges.iter().find(|e| e.to == "app").expect("app edge");
+        let a = j.nodes.get(&e.from).unwrap();
+        let b = j.nodes.get(&e.to).unwrap();
+        let (from, to) =
+            rect_edge_anchors((a.pos.x, a.pos.y, a.w, a.h), (b.pos.x, b.pos.y, b.w, b.h));
+        let mut max_lag = 0.0f32;
+        for (k, p) in e.points.iter().enumerate() {
+            let t = (k + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
+            let base = edge_baseline_at(from, to, t);
+            max_lag = max_lag.max(((p.x - base.x).powi(2) + (p.y - base.y).powi(2)).sqrt());
+        }
+        assert!(
+            max_lag > 0.05,
+            "internal spring points should lag baseline, got {max_lag}"
+        );
+        j.end_drag();
+        for _ in 0..360 {
+            j.step(1.0 / 60.0);
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(!j.is_active());
+    }
+
+    #[test]
+    fn pan_inertia_offsets_nodes_then_springs_back() {
+        let l = layout_with_one_app();
+        let rest = l.node("app").unwrap().clone();
+        let mut j = Jelly::new(&l);
+        j.apply_pan_inertia(Vec2::new(120.0, 0.0), 1.0);
+        j.active = true;
+        j.step(1.0 / 60.0);
+        let moved = j.node_pos("app").unwrap().x;
+        assert!(moved < rest.x - 0.01, "node should lag opposite to pan");
+        assert!(rest.x - moved < 15.0, "sway should stay subtle");
+        for _ in 0..300 {
+            j.step(1.0 / 60.0);
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(!j.is_active());
+        assert!((j.node_pos("app").unwrap().x - rest.x).abs() < 0.1);
+    }
+
+    #[test]
+    fn camera_spring_is_soft_and_settles() {
+        let mut cam = CameraSpring::new(0.0, 0.0, 1.0);
+        cam.pan_target_by(200.0, -80.0);
+        let mut max_x = 0.0f32;
+        let mut crossed = false;
+        let mut prev = 0.0;
+        for _ in 0..240 {
+            cam.step(1.0 / 60.0);
+            max_x = max_x.max(cam.x);
+            if cam.x > 200.5 {
+                crossed = true;
+            }
+            prev = cam.x;
+            if !cam.is_active() {
+                break;
+            }
+        }
+        let _ = prev;
+        assert!(crossed, "camera should overshoot slightly");
+        assert!(
+            max_x < 230.0,
+            "camera overshoot must be gentle, got {max_x}"
+        );
+        assert!(!cam.is_active());
+        assert!((cam.x - 200.0).abs() < 0.05 && (cam.y + 80.0).abs() < 0.05);
+        cam.set_zoom_target(1.5);
+        for _ in 0..240 {
+            cam.step(1.0 / 60.0);
+            if !cam.is_active() {
+                break;
+            }
+        }
+        assert!((cam.zoom - 1.5).abs() < 0.001);
+    }
+}

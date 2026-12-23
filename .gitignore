@@ -1,0 +1,8 @@
+/target/
+/dist/
+/data/
+*.tmp
+*.bak
+.idea/
+.vscode/
+*.local.md

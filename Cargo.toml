@@ -1,0 +1,49 @@
+[package]
+name = "softquick"
+version = "0.2.0-preview.1"
+edition = "2021"
+license = "MIT"
+description = "Software Quick — a tiny native Windows software ledger with a living tree canvas"
+repository = "https://github.com/mwell3671/softquick"
+publish = false
+
+[lib]
+name = "softquick"
+path = "src/lib.rs"
+
+[[bin]]
+name = "softquick"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_GdiPlus",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Controls",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemServices",
+  "Win32_System_Ole",
+  "Win32_Storage_FileSystem",
+  "Win32_Security",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_System_Environment",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
