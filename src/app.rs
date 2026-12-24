@@ -66,6 +66,7 @@ pub struct App {
     pub deep_summary: String,
     pub layout_ns_total: u128,
     pub layout_calls: u64,
+    pub layout_revision: u64,
 }
 
 impl App {
@@ -146,6 +147,7 @@ impl App {
             deep_summary: String::new(),
             layout_ns_total: 0,
             layout_calls: 0,
+            layout_revision: 1,
         };
         let keep = app.manual_layout();
         app.apply_layout(keep);
@@ -211,6 +213,7 @@ impl App {
         self.apply_layout(keep_motion);
         self.layout_ns_total += started.elapsed().as_nanos();
         self.layout_calls += 1;
+        self.layout_revision = self.layout_revision.wrapping_add(1);
     }
 
     pub fn save_catalog(&self) -> Result<(), String> {

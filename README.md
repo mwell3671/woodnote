@@ -1,6 +1,6 @@
 # 木笺 · Woodnote
 
-当前版本：`v0.2.0-preview.4 · 公开预览`
+当前版本：`v0.2.0-preview.5 · 公开预览`
 
 GitHub：<https://github.com/mwell3671/woodnote>
 
@@ -79,7 +79,7 @@ GitHub：<https://github.com/mwell3671/woodnote>
 - 拖文件夹时，凡是当前显示的下级卡片会整枝跟着走，不能把文件夹塞进它自己的后代。
 - 松手到空白就弹回原位。拖到某处但本来就已经在那个分类里，会告诉你它已经在那儿了。
 - 展开一个分类时，新子项会从父卡片中间先后弹出来。每张卡片起飞时间错开一点，沿自己该去的方向冲出去，稍微过一点再回来。镜头也跟着慢慢缩放过去，不会一帧跳完。动画关掉或切到编辑模式就不演这一段，直接到位。
-- 展开、收起、切换布局或重置当前布局之后，自动镜头会把全部可见卡片放进视野。内容很多时会缩得比较小，可以再用滚轮放大看字；根节点始终留在看得见的地方。密集总览里小到读不清的卡片简化为按分支着色的色条，不逐张画阴影和小字；放大回正常尺寸就恢复完整卡片。
+- 展开、收起、切换布局或重置当前布局之后，自动镜头会把全部可见卡片放进视野。内容很多时会缩得比较小，可以再用滚轮放大看字；根节点始终留在看得见的地方。无论缩到多小，卡片都保留原来的底色、圆角、边框、阴影、分支圆点和文字，不会换成另一种占位样式。
 
 ### 开枝、合枝和六种布局
 
@@ -174,7 +174,7 @@ cargo run --example import_legacy -- <旧清单.tsv> <data目录>
 需要 Windows 10/11 x64、Rust stable 的 `x86_64-pc-windows-msvc` 工具链，以及 MSVC 链接器和 Windows SDK。图标资源要 `rc.exe`；实在找不到时构建脚本会跳过图标并给个 warning，程序本体还是能编出来。
 
 ```powershell
-cargo test --all-targets         # 102 个测试
+cargo test --all-targets         # 101 个测试
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo build --release            # 生成 target\release\woodnote.exe
@@ -222,7 +222,7 @@ cargo run --release -- --data-dir .\demo-data --no-scan
 
 ## 版本号怎么算
 
-现在是 `0.2.0-preview.4`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览。
+现在是 `0.2.0-preview.5`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览。
 
 - 同一批预览里的小修小补：往后排 `0.2.0-preview.3`、`.4`。
 - 这批改稳了，去掉后缀发 `0.2.0`。

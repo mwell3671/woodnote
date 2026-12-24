@@ -27,7 +27,6 @@ pub struct GdiPlus {
     soft_a: Vec<(f32, f32)>,
     soft_b: Vec<(f32, f32)>,
     point_buf: Vec<PointF>,
-    rect_buf: Vec<RectF>,
     bg_image: *mut GpImage,
     bg_w: u32,
     bg_h: u32,
@@ -192,7 +191,6 @@ impl GdiPlus {
                 soft_a: Vec::with_capacity(64),
                 soft_b: Vec::with_capacity(128),
                 point_buf: Vec::with_capacity(128),
-                rect_buf: Vec::with_capacity(256),
                 bg_image: std::ptr::null_mut(),
                 bg_w: 0,
                 bg_h: 0,
@@ -477,50 +475,6 @@ impl GdiPlus {
                 p3.0,
                 p3.1,
             );
-        }
-    }
-
-    /// Fill many small branch-coloured cards in one GDI+ call per branch colour.
-    pub fn draw_filled_rects(&mut self, rects: &[[f32; 4]], argb: u32) {
-        if rects.is_empty() {
-            return;
-        }
-        self.rect_buf.clear();
-        self.rect_buf.extend(rects.iter().map(|r| RectF {
-            X: r[0],
-            Y: r[1],
-            Width: r[2],
-            Height: r[3],
-        }));
-        let brush = self.brush(argb);
-        unsafe {
-            let _ = GdipFillRectangles(
-                self.graphics,
-                brush as *mut GpBrush,
-                self.rect_buf.as_ptr(),
-                self.rect_buf.len() as i32,
-            );
-        }
-    }
-
-    /// Flush many unrelated straight segments with one pen/path. Dense tiny overviews use this
-    /// instead of one antialiased Bézier call per edge; each tuple is x0, y0, x1, y1.
-    pub fn draw_line_segments(&mut self, segments: &[[f32; 4]], argb: u32, width: f32) {
-        if segments.is_empty() {
-            return;
-        }
-        unsafe {
-            let mut path: *mut GpPath = std::ptr::null_mut();
-            if GdipCreatePath(FillModeWinding, &mut path).0 != 0 {
-                return;
-            }
-            for s in segments {
-                let _ = GdipStartPathFigure(path);
-                let _ = GdipAddPathLine(path, s[0], s[1], s[2], s[3]);
-            }
-            let pen = self.pen(argb, width);
-            let _ = GdipDrawPath(self.graphics, pen, path);
-            let _ = GdipDeletePath(path);
         }
     }
 

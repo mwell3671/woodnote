@@ -210,6 +210,7 @@ pub struct FrameStats {
     pub detail_nodes: u64,
     pub simple_nodes: u64,
     pub physics_ticks: u64,
+    pub scene_hits: u64,
     pub last_frame: Option<Instant>,
     pub gaps_ms: Vec<f32>,
 }
@@ -230,6 +231,8 @@ pub struct WinApp {
     pub back: Option<BackBuffer>,
     /// Full static compositing layer for the live canvas: backdrop + toolbar + status.
     pub frame_cache: Option<BackBuffer>,
+    pub scene_cache: Option<BackBuffer>,
+    pub scene_cache_key: Option<(FrameCacheKey, u64)>,
     pub frame_cache_key: Option<FrameCacheKey>,
     pub wallpaper_source: Option<WallpaperSource>,
     pub background_generation: u64,
@@ -431,6 +434,8 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         back: None,
         frame_cache: None,
         frame_cache_key: None,
+        scene_cache: None,
+        scene_cache_key: None,
         wallpaper_source: initial_wallpaper,
         background_generation: 0,
         search_hwnd: HWND::default(),
@@ -501,6 +506,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
             detail_nodes: 0,
             simple_nodes: 0,
             physics_ticks: 0,
+            scene_hits: 0,
             last_frame: None,
             gaps_ms: Vec::with_capacity(4096),
         }),
@@ -1199,6 +1205,7 @@ impl WinApp {
             stats.detail_nodes = 0;
             stats.simple_nodes = 0;
             stats.physics_ticks = 0;
+            stats.scene_hits = 0;
             stats.last_frame = None;
             stats.gaps_ms.clear();
         }
@@ -1802,10 +1809,11 @@ impl Drop for WinApp {
                 0.0
             };
             let report = format!(
-                "[woodnote-frame] moves={} paints={} ticks={} layouts={} layout_ms={:.1} paint_avg_ms={:.2} bg_ms={:.1} canvas_ms={:.1} edges_ms={:.1} nodes_ms={:.1} chrome_ms={:.1} present_ms={:.1} physics_ms={:.1} soft_edges={} straight_edges={} detail_nodes={} simple_nodes={} gap_p50_ms={:.2} gap_p95_ms={:.2} gap_max_ms={:.2}",
+                "[woodnote-frame] moves={} paints={} ticks={} scene_hits={} layouts={} layout_ms={:.1} paint_avg_ms={:.2} bg_ms={:.1} canvas_ms={:.1} edges_ms={:.1} nodes_ms={:.1} chrome_ms={:.1} present_ms={:.1} physics_ms={:.1} soft_edges={} straight_edges={} detail_nodes={} simple_nodes={} gap_p50_ms={:.2} gap_p95_ms={:.2} gap_max_ms={:.2}",
                 stats.moves,
                 stats.frames,
                 stats.physics_ticks,
+                stats.scene_hits,
                 self.core.layout_calls,
                 self.core.layout_ns_total as f64 / 1_000_000.0,
                 avg_paint,

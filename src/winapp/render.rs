@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, PAINTSTRUCT};
@@ -20,19 +22,6 @@ const BAR_Y: f32 = 12.0;
 const BAR_H: f32 = 52.0;
 const CONTENT_TOP: f32 = 72.0;
 const STATUS_H: f32 = 32.0;
-/// Cap how many moving edges use the particle + Chaikin soft path in one frame. Dense
-/// expand-all animations can move every edge at once; plain current-endpoint Béziers keep them
-/// attached without spending milliseconds smoothing hundreds of invisible sub-pixel wiggles.
-const MAX_SOFT_EDGES: u64 = 48;
-const SIMPLE_CARD_W: f32 = 64.0;
-const SIMPLE_CARD_H: f32 = 10.0;
-const DENSE_EDGE_ZOOM: f32 = 0.32;
-
-fn is_simple_card(kind: LayoutKind, screen_w: f32, screen_h: f32, emphasized: bool) -> bool {
-    kind != LayoutKind::Root
-        && (screen_w < SIMPLE_CARD_W || screen_h < SIMPLE_CARD_H)
-        && !emphasized
-}
 const OUTLINE_ROW_FOLDER: f32 = 42.0;
 const OUTLINE_ROW_APP: f32 = 34.0;
 const OUTLINE_INDENT: f32 = 24.0;
@@ -195,6 +184,75 @@ impl WinApp {
         }
     }
 
+    fn scene_can_be_cached(&self) -> bool {
+        !self.core.camera.is_active()
+            && self
+                .core
+                .jelly
+                .as_ref()
+                .is_none_or(|jelly| !jelly.is_active())
+            && self.drag.is_none()
+            && self.resize.is_none()
+            && self.pan.is_none()
+            && self.editor.is_none()
+    }
+
+    /// Fingerprint of everything baked into the dynamic canvas pixels. A top-bar hover is
+    /// deliberately absent: it is painted as a separate overlay after restoring this frame.
+    fn scene_fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.core.layout_revision.hash(&mut h);
+        (self.core.settings.canvas_mode as u8).hash(&mut h);
+        self.core.camera.x.to_bits().hash(&mut h);
+        self.core.camera.y.to_bits().hash(&mut h);
+        self.core.camera.zoom.to_bits().hash(&mut h);
+        self.selected.hash(&mut h);
+        self.hover_key.hash(&mut h);
+        self.drag.as_ref().map(|d| &d.target).hash(&mut h);
+        self.editor.is_some().hash(&mut h);
+        for n in &self.core.layout.nodes {
+            n.key.hash(&mut h);
+            n.color_idx.hash(&mut h);
+            n.expanded.hash(&mut h);
+            let (x, y, w, hgt) = if let Some(jelly) = self.core.jelly.as_ref() {
+                match jelly.node_pos(&n.key) {
+                    Some(p) => (p.x, p.y, n.w, n.h),
+                    None => continue,
+                }
+            } else {
+                (n.x, n.y, n.w, n.h)
+            };
+            x.to_bits().hash(&mut h);
+            y.to_bits().hash(&mut h);
+            w.to_bits().hash(&mut h);
+            hgt.to_bits().hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn capture_scene_cache(&mut self, key: super::FrameCacheKey, fingerprint: u64) {
+        let needs_surface = self
+            .scene_cache
+            .as_ref()
+            .is_none_or(|b| b.w != self.pixel_w || b.h != self.pixel_h);
+        if needs_surface {
+            self.scene_cache = BackBuffer::new(self.pixel_w, self.pixel_h);
+        }
+        let Some(back_dc) = self.back.as_ref().map(|b| b.dc) else {
+            return;
+        };
+        let Some(scene) = self.scene_cache.as_ref() else {
+            return;
+        };
+        self.gdip.end();
+        if let Some(back) = self.back.as_ref() {
+            back.present(scene.dc);
+        }
+        self.gdip.begin(back_dc);
+        self.gdip.set_world_scale(self.ui_scale);
+        self.scene_cache_key = Some((key, fingerprint));
+    }
+
     fn rebuild_frame_cache(&mut self, key: super::FrameCacheKey) {
         self.gdip.end();
         let cache = BackBuffer::new(self.pixel_w, self.pixel_h);
@@ -241,29 +299,55 @@ impl WinApp {
                     .is_some_and(|b| b.w == self.pixel_w && b.h == self.pixel_h);
             if !cache_ok {
                 let stage = Instant::now();
-                self.rebuild_frame_cache(key);
+                self.rebuild_frame_cache(key.clone());
                 if let Some(stats) = self.frame_stats.as_mut() {
                     stats.bg_ns += stage.elapsed().as_nanos();
                 }
             }
-            let stage = Instant::now();
-            if let (Some(cache), Some(back)) = (self.frame_cache.as_ref(), self.back.as_ref()) {
-                cache.present(back.dc);
-            }
-            self.draw_hover_overlay();
-            self.node_screen.clear();
-            self.outline_hits.clear();
-            self.folder_labels.clear();
-            self.gdip.set_clip_rect(
-                0.0,
-                self.canvas_view_top(),
-                w,
-                (h - STATUS_H - self.canvas_view_top()).max(1.0),
-            );
-            self.draw_canvas(w, h);
-            self.gdip.reset_clip();
-            if let Some(stats) = self.frame_stats.as_mut() {
-                stats.canvas_ns += stage.elapsed().as_nanos();
+            let sceneable = self.scene_can_be_cached();
+            let fingerprint = self.scene_fingerprint();
+            let scene_ok = sceneable
+                && self
+                    .scene_cache_key
+                    .as_ref()
+                    .is_some_and(|(k, fp)| k == &key && *fp == fingerprint)
+                && self
+                    .scene_cache
+                    .as_ref()
+                    .is_some_and(|b| b.w == self.pixel_w && b.h == self.pixel_h);
+            if scene_ok {
+                let stage = Instant::now();
+                if let (Some(scene), Some(back)) = (self.scene_cache.as_ref(), self.back.as_ref()) {
+                    scene.present(back.dc);
+                }
+                self.draw_hover_overlay();
+                if let Some(stats) = self.frame_stats.as_mut() {
+                    stats.canvas_ns += stage.elapsed().as_nanos();
+                    stats.scene_hits += 1;
+                }
+            } else {
+                let stage = Instant::now();
+                if let (Some(cache), Some(back)) = (self.frame_cache.as_ref(), self.back.as_ref()) {
+                    cache.present(back.dc);
+                }
+                self.node_screen.clear();
+                self.outline_hits.clear();
+                self.folder_labels.clear();
+                self.gdip.set_clip_rect(
+                    0.0,
+                    self.canvas_view_top(),
+                    w,
+                    (h - STATUS_H - self.canvas_view_top()).max(1.0),
+                );
+                self.draw_canvas(w, h);
+                self.gdip.reset_clip();
+                if sceneable {
+                    self.capture_scene_cache(key, fingerprint);
+                }
+                self.draw_hover_overlay();
+                if let Some(stats) = self.frame_stats.as_mut() {
+                    stats.canvas_ns += stage.elapsed().as_nanos();
+                }
             }
             if self.layout_menu_open {
                 self.draw_layout_menu(w, h);
@@ -1198,13 +1282,6 @@ impl WinApp {
         let paint_order = self.visual_order();
         let mut soft_count = 0u64;
         let mut straight_count = 0u64;
-        let edge_lod = z < DENSE_EDGE_ZOOM;
-        let has_active_drag = self.drag.as_ref().is_some_and(|d| {
-            d.domain == DragDomain::Canvas
-                && d.active
-                && self.core.settings.canvas_mode == CanvasMode::Life
-        });
-        let mut straight_batches: [Vec<[f32; 4]>; 16] = std::array::from_fn(|_| Vec::new());
         let edges_start = Instant::now();
         let g = &mut self.gdip;
 
@@ -1310,11 +1387,7 @@ impl WinApp {
             } else {
                 (if e.depth <= 1 { 190 } else { 90 }, false)
             };
-            let soft_limit = if edge_lod { 12 } else { MAX_SOFT_EDGES };
-            let use_jelly_curve = jelly_active
-                && (dragging.is_none() || related)
-                && soft_count < soft_limit
-                && jelly_ref.is_some_and(|j| j.edge_active(i));
+            let use_jelly_curve = jelly_active && (dragging.is_none() || related);
             if use_jelly_curve {
                 if let Some(j) = jelly_ref {
                     j.edge_points_into(i, &mut world_pts);
@@ -1335,99 +1408,18 @@ impl WinApp {
                 }
             }
             let p = corners;
-            if edge_lod {
-                let group = usize::from(e.depth > 1);
-                straight_batches[idx * 2 + group].push([p[0].0, p[0].1, p[3].0, p[3].1]);
-                straight_count += 1;
-                continue;
-            }
             if glow {
                 g.draw_bezier(p[0], p[1], p[2], p[3], col.argb(26), width + 3.0);
             }
             g.draw_bezier(p[0], p[1], p[2], p[3], col.argb(alpha), width);
             straight_count += 1;
         }
-        if edge_lod {
-            let dragging_now = has_active_drag;
-            for idx in 0..8 {
-                for group in 0..2 {
-                    let batch = &straight_batches[idx * 2 + group];
-                    if batch.is_empty() {
-                        continue;
-                    }
-                    let alpha = if dragging_now {
-                        58
-                    } else if group == 0 {
-                        190
-                    } else {
-                        90
-                    };
-                    let base_w = if group == 0 { 1.8 } else { 1.05 };
-                    let width = (base_w * z.clamp(0.75, 1.25)).clamp(0.85, 2.6);
-                    g.draw_line_segments(batch, WARM.branch(idx).argb(alpha), width);
-                }
-            }
-        }
         let edges_elapsed = edges_start.elapsed().as_nanos();
 
         // Nodes. Paint selected / hovered nodes last so a hand-placed node can never be hidden beneath a sibling.
         let nodes_start = Instant::now();
         let mut detail_count = 0u64;
-        let mut simple_count = 0u64;
-        // Dense overviews: collect the miniature cards by branch colour and fill each group
-        // with one GDI+ call. Root, selection, hover and drag targets still take the full path
-        // below and are therefore painted on top.
-        let mut simple_batches: [Vec<[f32; 4]>; 8] = std::array::from_fn(|_| Vec::new());
-        for &ni in &paint_order {
-            let n = &self.core.layout.nodes[ni];
-            let (wx, wy) = if let Some(j) = self.core.jelly.as_ref() {
-                let Some(p) = j.node_pos(&n.key) else {
-                    continue;
-                };
-                (p.x, p.y)
-            } else {
-                (n.x, n.y)
-            };
-            let sx = wx * z + camx;
-            let sy = wy * z + camy;
-            let sw = n.w * z;
-            let sh = n.h * z;
-            if sx + sw < -40.0
-                || sx > w + 40.0
-                || sy + sh < view_top - 30.0
-                || sy > view_bottom + 30.0
-            {
-                continue;
-            }
-            let editing_this = editing_folder.as_deref() == Some(n.key.as_str());
-            let hovered = !editing_this && self.hover_key.as_deref() == Some(n.key.as_str());
-            let selected = self.selected.as_deref() == Some(n.key.as_str());
-            let target_here = self
-                .drag
-                .as_ref()
-                .and_then(|d| d.target.as_deref())
-                .map(|t| t == n.key.as_str())
-                .unwrap_or(false);
-            if is_simple_card(
-                n.kind,
-                sw,
-                sh,
-                selected || hovered || target_here || editing_this,
-            ) {
-                simple_count += 1;
-                let pad = 4.0;
-                self.node_screen.insert(
-                    n.key.clone(),
-                    (sx - pad, sy - pad, sw + pad * 2.0, sh + pad * 2.0),
-                );
-                simple_batches[n.color_idx.min(7)].push([sx, sy, sw, sh]);
-            }
-        }
-        for (idx, batch) in simple_batches.iter().enumerate() {
-            if !batch.is_empty() {
-                g.draw_filled_rects(batch, WARM.branch(idx).darken(0.16).argb(230));
-            }
-        }
+        let simple_count = 0u64;
         for ni in paint_order {
             let n = &self.core.layout.nodes[ni];
             let (wx, wy) = if let Some(j) = self.core.jelly.as_ref() {
@@ -1464,16 +1456,6 @@ impl WinApp {
                 .map(|t| t == n.key.as_str())
                 .unwrap_or(false);
             let target_valid = self.drag.as_ref().map(|d| d.target_valid).unwrap_or(true);
-            // Already painted in the batched miniature-card pass above. Root, selection, hover,
-            // drag targets and in-place editors take the detailed path and stay on top.
-            if is_simple_card(
-                n.kind,
-                sw,
-                sh,
-                selected || hovered || target_here || editing_this,
-            ) {
-                continue;
-            }
             detail_count += 1;
             match n.kind {
                 LayoutKind::Root => {
@@ -3700,24 +3682,5 @@ impl WinApp {
         } else {
             LRESULT(self.editor_brush.0 as isize)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dense_overview_only_simplifies_small_or_unreadably_thin_cards() {
-        // Roughly the original 1240x760 overview zoom: keep the full themed card.
-        assert!(!is_simple_card(LayoutKind::App, 85.0, 14.0, false));
-        assert!(!is_simple_card(LayoutKind::Folder, 86.0, 20.0, false));
-        // Dense full expansion: cards become colour markers instead of shadows/text.
-        assert!(is_simple_card(LayoutKind::App, 45.0, 7.0, false));
-        assert!(is_simple_card(LayoutKind::App, 60.0, 20.0, false));
-        assert!(is_simple_card(LayoutKind::Folder, 70.0, 8.0, false));
-        // The root and the card the user is inspecting always keep full detail.
-        assert!(!is_simple_card(LayoutKind::Root, 6.0, 2.0, false));
-        assert!(!is_simple_card(LayoutKind::App, 20.0, 4.0, true));
     }
 }
