@@ -1,6 +1,6 @@
 # 木笺 · Woodnote
 
-当前版本：`v0.2.0-preview.7 · 公开预览`
+当前版本：`v0.2.0-preview.8 · 公开预览`
 
 GitHub：<https://github.com/mwell3671/woodnote>
 
@@ -222,7 +222,7 @@ cargo run --release -- --data-dir .\demo-data --no-scan
 
 ## 版本号怎么算
 
-现在是 `0.2.0-preview.7`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览。
+现在是 `0.2.0-preview.8`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览。
 
 - 同一批预览里的小修小补：往后排 `0.2.0-preview.3`、`.4`。
 - 这批改稳了，去掉后缀发 `0.2.0`。
