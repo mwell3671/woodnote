@@ -13,6 +13,16 @@
 
 `src/ui/physics.rs` 的 `Jelly`：生命模式拖文件夹只有锚点 follows pointer；`drag_links` 保存父子起始相对偏移，后代用同一 `NODE_K/NODE_C` 追 `parent.pos + offset`，所以子/孙逐级滞后加速。**临时拉伸不写 target：落空/取消全部回原位；成功 reparent 后 sync_layout 保留速度并去新布局的自然位置。** 编辑模式仍直接摆自然位置。优化保留：静置 `active=false`，边退休，不常驻 CPU。仓内 `tests：122` 通过，含 `folder_drag_pulls_descendants_through_the_spring_chain_not_rigidly`。
 
+## 已确认、尚未实现的下一项：本地分类快捷方式文件夹
+
+用户已确认按以下口径做，但**目前还没写代码**：
+
+- 左侧文件夹树附近放入口，小菜单分开两项：「打开本地分类文件夹」「读取本地更改」。不要只做一个按钮：用户可能还在资源管理器整理时误触导出覆盖。
+- 数据目录下建真实文件夹（例如 `data\本地分类\<分类路径>`），把正常、可启动、有真实目标的软件生成为快捷方式；普通 exe、普通快捷方式、便携软件、可用的 Steam 条目可导出，微软商店应用若不能可靠生成真正可用的 `.lnk` 就先留在木笺内部；系统组件、仅安装记录、待确认、休眠/隐藏项不铺进去。自定义文件夹层级应尽量镜像。
+- 点「打开本地分类文件夹」时，先按最新台账重新生成/更新快捷方式目录，再打开 Explorer；若发现上次外部改动还没读取，先问是否覆盖，不能静默吞掉。
+- 用户在资源管理器移动/新增快捷方式后，点「读取本地更改」重扫快捷方式：A 文件夹→B 文件夹即软件改到 B；新快捷方式识别并加入所在文件夹；缺失只报告“未找到对应快捷方式”，**不得退回待分类、隐藏或删除记录**；一个软件出现在多个文件夹视为冲突并保留原分类，不随机选。
+- 备注、固定、卡片大小、手工布局保留；普通应用内拖拽仍可用。这是可往返的中间层，不是让资源管理器替代 `catalog.tsv`。实现需要稳妥的 `.lnk` -resolution，建议复用/扩展 `scan/start_menu.rs` 与已有的 Windows COM/Shell 代码，并补导出→移动→读取、重名、路径不存在、损坏快捷方式、Store 跳过、缺失非破坏、冲突不覆盖等隔离测试。
+
 ## 工具/纪律
 
 - PowerShell 设 `RUSTUP_HOME=E:\dev\rust\rustup`、`CARGO_HOME=E:\dev\rust\cargo`，cargo `E:\dev\rust\cargo\bin\cargo.exe`，rc 在 Windows Kits。用户程序可能锁 `target\release`，用临时 `--target-dir`。
