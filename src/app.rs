@@ -306,6 +306,28 @@ impl App {
         self.layout_revision = self.layout_revision.wrapping_add(1);
     }
 
+    pub fn export_local_groups(&self) -> Result<crate::local_groups::ExportReport, String> {
+        crate::local_groups::export(&self.paths.dir, &self.catalog, &self.folders)
+    }
+
+    pub fn read_local_groups(
+        &mut self,
+    ) -> Result<
+        (
+            crate::local_groups::ReadReport,
+            crate::local_groups::ApplyReport,
+        ),
+        String,
+    > {
+        let report = crate::local_groups::read(&self.paths.dir, &self.catalog, &self.folders)?;
+        let applied = crate::local_groups::apply(&mut self.catalog, &self.folders, &report);
+        if applied.moved > 0 || applied.added > 0 {
+            self.rebuild(true);
+            self.save_catalog()?;
+        }
+        Ok((report, applied))
+    }
+
     pub fn save_catalog(&self) -> Result<(), String> {
         self.catalog.save(&self.paths.catalog)
     }

@@ -36,6 +36,7 @@ const MAX_RELAX_PASSES: usize = 8000;
 /// clear; length is allowed to vary instead of forcing all folders onto one circle.
 pub(super) const SIDE_STAIR_STEP: f32 = 180.0;
 const SIDE_STAIR_LEVELS: u8 = 6;
+const SIDE_STAIR_OFFSET: u8 = 6;
 
 #[derive(Clone, Debug)]
 struct RadialNode {
@@ -289,7 +290,7 @@ impl FanBuilder<'_> {
                 .collect()
         });
         for (i, &k) in kids.iter().enumerate() {
-            let radius = TOP_BASE_RADIUS + levels[i] as f32 * SIDE_STAIR_STEP;
+            let radius = TOP_BASE_RADIUS + (levels[i] + SIDE_STAIR_OFFSET) as f32 * SIDE_STAIR_STEP;
             let angle = angles[i];
             let (s, c) = angle.sin_cos();
             let cx = origin.0 + radius * c * HORIZONTAL_STRETCH;
@@ -312,7 +313,7 @@ impl FanBuilder<'_> {
         let n = levels.len();
         let mut rects = Vec::with_capacity(n);
         for i in 0..n {
-            let radius = TOP_BASE_RADIUS + levels[i] as f32 * SIDE_STAIR_STEP;
+            let radius = TOP_BASE_RADIUS + (levels[i] + SIDE_STAIR_OFFSET) as f32 * SIDE_STAIR_STEP;
             let (s, c) = angles[i].sin_cos();
             let cx = origin.0 + radius * c * HORIZONTAL_STRETCH;
             let cy = origin.1 + radius * s;

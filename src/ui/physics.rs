@@ -387,6 +387,11 @@ impl Jelly {
                 ));
             }
         }
+        let mut links = std::mem::take(&mut self.drag_links);
+        links.sort_by_key(|(_, child, _)| {
+            self.nodes.get(child).map_or(usize::MAX, |node| node.depth)
+        });
+        self.drag_links = links;
         self.move_drag_group(pointer_world, grab_offset);
     }
 
@@ -536,27 +541,59 @@ impl Jelly {
         }
         let substeps = (dt / MAX_STEP).ceil().max(1.0) as usize;
         let h = dt / substeps as f32;
+        let drag_c = 2.0 * NODE_K.sqrt();
+        let drag_axis = self.drag_key.as_deref().and_then(|anchor| {
+            let origin = self.drag_origins.get(anchor)?;
+            let dx = self.drag_target.x - origin.x;
+            let dy = self.drag_target.y - origin.y;
+            let len = dx.hypot(dy);
+            (len > 0.0001).then(|| Vec2::new(dx / len, dy / len))
+        });
         for _ in 0..substeps {
-            // While a folder is dragged, only the folder under the pointer is held. Its
-            // descendants are real masses pulled by their parent's *current* position plus
-            // the rest offset captured at drag start. A chain therefore lags, accelerates
-            // and overshoots; the links no longer just paint a decorative wobble.
+            // Dragged descendants are critically damped followers of their parent's current
+            // position plus the captured rest offset. Each depth is integrated in order and
+            // capped to its parent's gesture-axis progress, so inertia cannot overtake.
             let links = self.drag_links.clone();
             for (parent_key, child_key, offset) in &links {
                 let Some(parent_pos) = self.nodes.get(parent_key).map(|n| n.pos) else {
                     continue;
                 };
                 let target = Vec2::new(parent_pos.x + offset.x, parent_pos.y + offset.y);
+                let parent_progress = drag_axis.map(|axis| {
+                    let origin = self
+                        .drag_origins
+                        .get(parent_key)
+                        .copied()
+                        .unwrap_or(parent_pos);
+                    (parent_pos.x - origin.x) * axis.x + (parent_pos.y - origin.y) * axis.y
+                });
+                let child_origin = self.drag_origins.get(child_key).copied();
                 if let Some(n) = self.nodes.get_mut(child_key) {
                     if n.spawn_delay > 0.0 {
                         continue;
                     }
-                    let ax = (target.x - n.pos.x) * NODE_K - n.vel.x * NODE_C;
-                    let ay = (target.y - n.pos.y) * NODE_K - n.vel.y * NODE_C;
+                    let ax = (target.x - n.pos.x) * NODE_K - n.vel.x * drag_c;
+                    let ay = (target.y - n.pos.y) * NODE_K - n.vel.y * drag_c;
                     n.vel.x += ax * h;
                     n.vel.y += ay * h;
                     n.pos.x += n.vel.x * h;
                     n.pos.y += n.vel.y * h;
+                    if let (Some(axis), Some(parent_progress), Some(origin)) =
+                        (drag_axis, parent_progress, child_origin)
+                    {
+                        let child_progress =
+                            (n.pos.x - origin.x) * axis.x + (n.pos.y - origin.y) * axis.y;
+                        let excess = child_progress - parent_progress;
+                        if excess > 0.0 {
+                            n.pos.x -= axis.x * excess;
+                            n.pos.y -= axis.y * excess;
+                            let outward = n.vel.x * axis.x + n.vel.y * axis.y;
+                            if outward > 0.0 {
+                                n.vel.x -= axis.x * outward;
+                                n.vel.y -= axis.y * outward;
+                            }
+                        }
+                    }
                 }
             }
             // Free nodes spring to their rest targets. The dragged folder under the pointer
@@ -857,6 +894,56 @@ mod tests {
         compute_layout(&c, &tree, &v)
     }
 
+    fn nested_folder_layout() -> (Layout, String) {
+        let mut tree = FolderTree::default_tree();
+        let nested_id = tree.create("cat02", "Nested").unwrap();
+        let mut c = Catalog::new();
+        c.insert_or_replace(AppItem {
+            id: "deep".into(),
+            kind: ItemKind::Exe,
+            name: "Deep".into(),
+            folder_id: nested_id.clone(),
+            target: r"C:\deep.exe".into(),
+            args: String::new(),
+            notes: String::new(),
+            hidden: false,
+            pinned: true,
+            folder_locked: false,
+            status: "normal".into(),
+            version: String::new(),
+            publisher: String::new(),
+            source: "t".into(),
+        });
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        (compute_layout(&c, &tree, &v), nested_id)
+    }
+
+    fn drag_progress(j: &Jelly, key: &str, origins: &[(String, Vec2)], dir: Vec2) -> f32 {
+        let origin = origins
+            .iter()
+            .find(|(k, _)| k == key)
+            .expect("drag origin")
+            .1;
+        let pos = j.node_pos(key).expect("visible node");
+        (pos.x - origin.x) * dir.x + (pos.y - origin.y) * dir.y
+    }
+
+    fn assert_folder_drag_order(j: &Jelly, origins: &[(String, Vec2)], dir: Vec2, context: &str) {
+        let parent = drag_progress(j, "cat02", origins, dir);
+        let child_key = &origins[1].0;
+        let leaf_key = &origins[2].0;
+        let child = drag_progress(j, child_key, origins, dir);
+        let leaf = drag_progress(j, leaf_key, origins, dir);
+        assert!(
+            child <= parent + 0.001,
+            "{context}: child overtook parent, parent={parent}, child={child}"
+        );
+        assert!(
+            leaf <= child + 0.001,
+            "{context}: grandchild overtook child, child={child}, grandchild={leaf}"
+        );
+    }
+
     #[test]
     fn layout_switch_flies_from_live_positions_with_jelly_overshoot() {
         use crate::settings::{CanvasDirection as D, CanvasPreset, CanvasStyle as S};
@@ -1151,30 +1238,15 @@ mod tests {
 
     #[test]
     fn folder_drag_pulls_descendants_through_the_spring_chain_not_rigidly() {
-        let mut tree = FolderTree::default_tree();
-        let nested_id = tree.create("cat02", "Nested").unwrap();
-        let mut c = Catalog::new();
-        c.insert_or_replace(AppItem {
-            id: "deep".into(),
-            kind: ItemKind::Exe,
-            name: "Deep".into(),
-            folder_id: nested_id.clone(),
-            target: r"C:\deep.exe".into(),
-            args: String::new(),
-            notes: String::new(),
-            hidden: false,
-            pinned: true,
-            folder_locked: false,
-            status: "normal".into(),
-            version: String::new(),
-            publisher: String::new(),
-            source: "t".into(),
-        });
-        let v = build_view(&c, &tree, &ViewOptions::default());
-        let l = compute_layout(&c, &tree, &v);
+        let (l, nested_id) = nested_folder_layout();
         let folder0 = l.node("cat02").unwrap().clone();
         let nested0 = l.node(&nested_id).unwrap().clone();
         let deep0 = l.node("deep").unwrap().clone();
+        let origins = vec![
+            ("cat02".into(), Vec2::new(folder0.x, folder0.y)),
+            (nested_id.clone(), Vec2::new(nested0.x, nested0.y)),
+            ("deep".into(), Vec2::new(deep0.x, deep0.y)),
+        ];
         let mut j = Jelly::new(&l);
         let pointer = Vec2::new(folder0.x + 50.0 + 180.0, folder0.y + 25.0 + 70.0);
         let grab = Vec2::new(50.0, 25.0);
@@ -1212,6 +1284,15 @@ mod tests {
             "child keeps accelerating under the stretched spring"
         );
         assert!((j.node_pos("cat02").unwrap().x - folder1.x).abs() < 0.001);
+        for frame in 0..120 {
+            j.step(1.0 / 60.0);
+            assert_folder_drag_order(
+                &j,
+                &origins,
+                Vec2::new(1.0, 0.0),
+                &format!("held direct drag frame {frame}"),
+            );
+        }
 
         j.end_drag();
         for _ in 0..700 {
@@ -1238,6 +1319,124 @@ mod tests {
                 back.y - original.y
             );
         }
+    }
+
+    #[test]
+    fn folder_drag_keeps_hierarchy_order_in_every_direction() {
+        let (layout, nested_id) = nested_folder_layout();
+        let keys = vec!["cat02".into(), nested_id.clone(), "deep".into()];
+        let grab = Vec2::new(50.0, 25.0);
+        for direction in [
+            Vec2::new(1.0, 0.0),
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(-1.0, 1.0),
+        ] {
+            let length = direction.x.hypot(direction.y);
+            let dir = Vec2::new(direction.x / length, direction.y / length);
+            let mut j = Jelly::new(&layout);
+            let anchor_rest = j.node_pos("cat02").unwrap();
+            let origins: Vec<(String, Vec2)> = keys
+                .iter()
+                .map(|key| (key.clone(), j.node_pos(key).unwrap()))
+                .collect();
+            let pointer_start = Vec2::new(anchor_rest.x + grab.x, anchor_rest.y + grab.y);
+            j.begin_drag_group(&keys, pointer_start, grab);
+            assert_folder_drag_order(&j, &origins, dir, &format!("{dir:?} begin"));
+
+            let total = 180.0;
+            let ramp_frames = 36;
+            for frame in 1..=ramp_frames {
+                let distance = total * frame as f32 / ramp_frames as f32;
+                let pointer = Vec2::new(
+                    pointer_start.x + dir.x * distance,
+                    pointer_start.y + dir.y * distance,
+                );
+                j.update_drag(pointer, grab);
+                if frame == 1 {
+                    let parent = drag_progress(&j, "cat02", &origins, dir);
+                    let child = drag_progress(&j, &nested_id, &origins, dir);
+                    let leaf = drag_progress(&j, "deep", &origins, dir);
+                    assert!(parent > 0.01, "{dir:?}: anchor did not move first");
+                    assert!(
+                        child.abs() < 0.001 && leaf.abs() < 0.001,
+                        "{dir:?}: descendants moved before their parent"
+                    );
+                }
+                assert_folder_drag_order(&j, &origins, dir, &format!("{dir:?} input {frame}"));
+                j.step(1.0 / 60.0);
+                assert_folder_drag_order(&j, &origins, dir, &format!("{dir:?} step {frame}"));
+            }
+            for frame in 0..180 {
+                j.step(1.0 / 60.0);
+                assert_folder_drag_order(&j, &origins, dir, &format!("{dir:?} hold {frame}"));
+            }
+            assert!(drag_progress(&j, &nested_id, &origins, dir) > 1.0);
+            assert!(drag_progress(&j, "deep", &origins, dir) > 0.1);
+
+            j.end_drag();
+            for _ in 0..1000 {
+                j.step(1.0 / 60.0);
+                if !j.is_active() {
+                    break;
+                }
+            }
+            assert!(!j.is_active(), "{dir:?}: release did not settle");
+            for (key, origin) in &origins {
+                let back = j.node_pos(key).unwrap();
+                assert!(
+                    (back.x - origin.x).abs() < 0.15 && (back.y - origin.y).abs() < 0.15,
+                    "{dir:?}: {key} did not return to {origin:?}, got {back:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn folder_drag_then_layout_sync_reaches_new_targets_without_stale_links() {
+        let (layout, nested_id) = nested_folder_layout();
+        let keys = vec!["cat02".into(), nested_id, "deep".into()];
+        let grab = Vec2::new(50.0, 25.0);
+        let mut j = Jelly::new(&layout);
+        let anchor = j.node_pos("cat02").unwrap();
+        let pointer_start = Vec2::new(anchor.x + grab.x, anchor.y + grab.y);
+        j.begin_drag_group(&keys, pointer_start, grab);
+        j.update_drag(
+            Vec2::new(pointer_start.x + 160.0, pointer_start.y + 80.0),
+            grab,
+        );
+        for _ in 0..40 {
+            j.step(1.0 / 60.0);
+        }
+        j.end_drag();
+        assert!(j.drag_links.is_empty());
+
+        let mut new_layout = layout.clone();
+        for node in &mut new_layout.nodes {
+            node.x += 260.0;
+            node.y -= 90.0;
+        }
+        j.sync_layout(&new_layout, true);
+        for _ in 0..1000 {
+            j.step(1.0 / 60.0);
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(!j.is_active(), "new layout did not settle");
+        for node in &new_layout.nodes {
+            let pos = j.node_pos(&node.key).unwrap();
+            assert!(
+                (pos.x - node.x).abs() < 0.1 && (pos.y - node.y).abs() < 0.1,
+                "{} missed synced target ({}, {}), got ({}, {})",
+                node.key,
+                node.x,
+                node.y,
+                pos.x,
+                pos.y
+            );
+        }
+        assert!(j.drag_links.is_empty());
     }
 
     #[test]

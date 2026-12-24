@@ -713,6 +713,79 @@ mod tests {
         (c, tree, v)
     }
 
+    fn dense_217_fixture() -> (Catalog, FolderTree, ViewData) {
+        let mut tree = FolderTree::default_tree();
+        let nested = tree.create("cat02", "嵌套目录").unwrap();
+        let mut c = Catalog::new();
+        let mut serial = 0usize;
+        for (folder, count) in [
+            ("cat01", 28usize),
+            ("cat02", 14),
+            ("cat03", 11),
+            ("cat04", 9),
+            ("cat05", 26),
+            ("cat06", 15),
+            ("cat07", 12),
+            ("cat08", 22),
+            ("cat09", 37),
+            ("inbox", 43),
+        ] {
+            for i in 0..count {
+                let target = if folder == "cat02" && i < 8 {
+                    nested.as_str()
+                } else {
+                    folder
+                };
+                c.insert_or_replace(item(
+                    &format!("dense217-{serial:03}"),
+                    &format!("Ledger App {serial:03}"),
+                    target,
+                ));
+                serial += 1;
+            }
+        }
+        assert_eq!(serial, 217);
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        (c, tree, v)
+    }
+
+    #[test]
+    fn repel_217_card_ledger_stays_compact() {
+        use crate::settings::{CanvasDirection as D, CanvasPreset, CanvasStyle as S};
+        let (c, tree, v) = dense_217_fixture();
+        let layout = compute_layout_with_options(
+            &c,
+            &tree,
+            &v,
+            &HashSet::new(),
+            CanvasPreset::new(D::Right, S::Repel),
+            &NodeSizes::default(),
+        );
+        assert_eq!(layout.nodes.len(), 1 + 10 + 1 + 217);
+        let width = layout.max_x - layout.min_x;
+        let height = layout.max_y - layout.min_y;
+        let fit = (1240.0 / width).min(760.0 / height);
+        let mut through = 0usize;
+        for edge in &layout.edges {
+            let pts = edge_samples(&layout, edge);
+            for node in &layout.nodes {
+                if node.key == edge.from || node.key == edge.to {
+                    continue;
+                }
+                let inner = (node.x + 1.0, node.y + 1.0, node.w - 2.0, node.h - 2.0);
+                if pts.iter().skip(2).take(pts.len() - 4).any(|&(x, y)| {
+                    x > inner.0 && x < inner.0 + inner.2 && y > inner.1 && y < inner.1 + inner.3
+                }) {
+                    through += 1;
+                }
+            }
+        }
+        assert!(width < 58_000.0, "217-card width regressed: {width}");
+        assert!(height < 50_000.0, "217-card height regressed: {height}");
+        assert!(fit > 0.015, "217-card fit regressed: {fit}");
+        assert_eq!(through, 0, "edges must not pass through non-endpoint cards");
+    }
+
     #[test]
     fn repel_branches_never_cross_or_run_through_unrelated_cards() {
         use crate::settings::{CanvasDirection as D, CanvasStyle as S};

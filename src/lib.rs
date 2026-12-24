@@ -8,6 +8,7 @@ pub mod folders;
 pub mod grouping;
 pub mod launch;
 pub mod layout;
+pub mod local_groups;
 pub mod merge;
 pub mod model;
 mod pinyin_data;
