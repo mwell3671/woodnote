@@ -17,9 +17,8 @@ use super::layout::{
     GAP_APP, GAP_GROUP, GAP_X, ROOT_H, ROOT_W,
 };
 
-const FAN_HALF_DEG: f32 = 58.0;
 const HORIZONTAL_STRETCH: f32 = 2.0;
-const TOP_BASE_RADIUS: f32 = 350.0;
+pub(super) const TOP_BASE_RADIUS: f32 = 350.0;
 const DEEP_BASE_RADIUS: f32 = 265.0;
 const DEEP_RING_STEP: f32 = 220.0;
 const MAX_PER_RING: usize = 10;
@@ -32,6 +31,11 @@ const RIPPLE: [f32; 6] = [0.0, 22.0, 8.0, 34.0, 14.0, 28.0];
 const CARD_GAP: f32 = 16.0;
 const PUSH_STEP: f32 = 12.0;
 const MAX_RELAX_PASSES: usize = 8000;
+/// Compact stepped fan: five radial tiers, each one deliberate step farther out. The layout
+/// searches these tiers for the densest symmetric pattern that leaves every top-level card
+/// clear; length is allowed to vary instead of forcing all folders onto one circle.
+pub(super) const SIDE_STAIR_STEP: f32 = 180.0;
+const SIDE_STAIR_LEVELS: u8 = 6;
 
 #[derive(Clone, Debug)]
 struct RadialNode {
@@ -47,7 +51,6 @@ struct RadialNode {
     parent: Option<usize>,
     children: Vec<usize>,
     weight: u32,
-    hint: u32,
     angle: f32,
     radius: f32,
     /// The fan centre this card radiates from (root centre for top-level branches, the parent
@@ -87,7 +90,6 @@ impl FanBuilder<'_> {
             parent: None,
             children: Vec::new(),
             weight: 1,
-            hint: 1,
             angle: 0.0,
             radius: 0.0,
             ray_origin: (ROOT_W * 0.5, ROOT_H * 0.5),
@@ -115,7 +117,6 @@ impl FanBuilder<'_> {
             parent: Some(parent),
             children: Vec::new(),
             weight: 1,
-            hint: 1,
             angle: 0.0,
             radius: 0.0,
             ray_origin: (ROOT_W * 0.5, ROOT_H * 0.5),
@@ -134,7 +135,6 @@ impl FanBuilder<'_> {
         };
         let (w, h) = self.sizes.get(id).unwrap_or((default_w, FOLDER_H));
         let count = self.view.count_of(id).max(1) as u32;
-        let hint = count.min(80);
         let idx = self.nodes.len();
         self.nodes.push(RadialNode {
             key: id.to_string(),
@@ -151,7 +151,6 @@ impl FanBuilder<'_> {
             // Sector share follows visible software only; folders are routing containers and
             // must not gain extra angle just because they are expanded into child folders.
             weight: count,
-            hint,
             angle: 0.0,
             radius: 0.0,
             ray_origin: (ROOT_W * 0.5, ROOT_H * 0.5),
@@ -232,31 +231,153 @@ impl FanBuilder<'_> {
         }
     }
 
-    /// Place the root's immediate branches on the wide top-level fan, then lay out each
-    /// expanded branch relative to its own right-edge anchor.
+    /// Compact stepped side fan. Directions spread smoothly around the horizontal centre;
+    /// radial lengths occupy deliberate steps instead of one artificial circle. For even fan
+    /// symmetry the left and right halves of the fan share a radial pattern, so the overall
+    /// height centroid stays on the axis. The densest clear pattern wins: no tight pile near the
+    /// root, no lone branch flung far away just to resolve a collision.
     fn place_radii(&mut self, parent: usize) {
         let kids = self.nodes[parent].children.clone();
+        let n = kids.len();
+        if n == 0 {
+            return;
+        }
         let origin = (ROOT_W * 0.5, ROOT_H * 0.5);
-        for &k in &kids {
-            let hint = self.nodes[k].hint as f32;
-            let ripple = RIPPLE[k % RIPPLE.len()];
-            let size_pull = (hint.sqrt() * 9.0).min(72.0);
-            let radius = TOP_BASE_RADIUS + size_pull + ripple;
-            let angle = self.nodes[k].angle;
+        let half = if n <= 1 {
+            0.0
+        } else {
+            ((30.0 + 4.2 * n as f32).min(78.0)).to_radians()
+        };
+        let angles: Vec<f32> = if n == 1 {
+            vec![0.0]
+        } else {
+            (0..n)
+                .map(|i| -half + 2.0 * half * i as f32 / (n - 1) as f32)
+                .collect()
+        };
+        let dims: Vec<(f32, f32)> = kids
+            .iter()
+            .map(|&k| (self.nodes[k].w, self.nodes[k].h))
+            .collect();
+        let h = n.div_ceil(2);
+        let mut best: Option<(u64, Vec<u8>)> = None;
+        if h <= 6 {
+            let patterns = (SIDE_STAIR_LEVELS as u64).pow(h as u32);
+            for code in 0..patterns {
+                let mut half_levels = vec![0u8; h];
+                let mut rest = code;
+                for slot in &mut half_levels {
+                    *slot = (rest % SIDE_STAIR_LEVELS as u64) as u8;
+                    rest /= SIDE_STAIR_LEVELS as u64;
+                }
+                let mut levels = vec![0u8; n];
+                for i in 0..n {
+                    levels[i] = half_levels[if i < h { i } else { n - 1 - i }];
+                }
+                let score = Self::stair_score(&levels, &angles, &dims, origin);
+                if best.as_ref().is_none_or(|(old, _)| score < *old) {
+                    best = Some((score, levels));
+                }
+            }
+        }
+        let levels = best.map(|(_, levels)| levels).unwrap_or_else(|| {
+            // Very wide top-level counts stay deterministic and bounded in search cost.
+            let mut half_levels: Vec<u8> = (0..h).map(|i| (i % 4) as u8).collect();
+            half_levels[h - 1] = 3;
+            (0..n)
+                .map(|i| half_levels[if i < h { i } else { n - 1 - i }])
+                .collect()
+        });
+        for (i, &k) in kids.iter().enumerate() {
+            let radius = TOP_BASE_RADIUS + levels[i] as f32 * SIDE_STAIR_STEP;
+            let angle = angles[i];
             let (s, c) = angle.sin_cos();
             let cx = origin.0 + radius * c * HORIZONTAL_STRETCH;
             let cy = origin.1 + radius * s;
             {
-                let n = &mut self.nodes[k];
-                n.radius = radius;
-                n.ray_origin = origin;
-                n.x = cx - n.w * 0.5;
-                n.y = cy - n.h * 0.5;
+                let node = &mut self.nodes[k];
+                node.angle = angle;
+                node.radius = radius;
+                node.ray_origin = origin;
+                node.x = cx - node.w * 0.5;
+                node.y = cy - node.h * 0.5;
             }
         }
         for k in kids {
             self.place_descendants(k);
         }
+    }
+
+    fn stair_score(levels: &[u8], angles: &[f32], dims: &[(f32, f32)], origin: (f32, f32)) -> u64 {
+        let n = levels.len();
+        let mut rects = Vec::with_capacity(n);
+        for i in 0..n {
+            let radius = TOP_BASE_RADIUS + levels[i] as f32 * SIDE_STAIR_STEP;
+            let (s, c) = angles[i].sin_cos();
+            let cx = origin.0 + radius * c * HORIZONTAL_STRETCH;
+            let cy = origin.1 + radius * s;
+            let (w, h) = dims[i];
+            rects.push((cx - w * 0.5, cy - h * 0.5, w, h));
+        }
+        let mut collisions = 0u64;
+        for (i, r) in rects.iter().enumerate() {
+            let overlaps_root = r.0 < ROOT_W + CARD_GAP
+                && r.0 + r.2 + CARD_GAP > 0.0
+                && r.1 < ROOT_H + CARD_GAP
+                && r.1 + r.3 + CARD_GAP > 0.0;
+            if overlaps_root {
+                collisions += 1;
+            }
+            for other in &rects[..i] {
+                if r.0 < other.0 + other.2 + CARD_GAP
+                    && r.0 + r.2 + CARD_GAP > other.0
+                    && r.1 < other.1 + other.3 + CARD_GAP
+                    && r.1 + r.3 + CARD_GAP > other.1
+                {
+                    collisions += 1;
+                }
+            }
+        }
+        let center_pair = if n > 0 && n.is_multiple_of(2) {
+            Some(n / 2 - 1)
+        } else {
+            None
+        };
+        let mut equal_neighbours = 0u64;
+        let mut big_jumps = 0u64;
+        for i in 0..n.saturating_sub(1) {
+            let diff = levels[i].abs_diff(levels[i + 1]);
+            if diff == 0 && center_pair != Some(i) {
+                equal_neighbours += 1;
+            }
+            if diff > 1 {
+                big_jumps += (diff - 1) as u64;
+            }
+        }
+        let used = levels
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len() as u64;
+        let target_levels = n.div_ceil(2).min(3) as u64;
+        let missing_levels = target_levels.saturating_sub(used);
+        let max_level = levels.iter().copied().max().unwrap_or(0) as u64;
+        let sum_levels: u64 = levels.iter().map(|&v| v as u64).sum();
+        // Between equally compact staircase patterns prefer the one whose longest steps
+        // sit nearer the horizontal centre. Long outer rails at the extreme angles are what
+        // made the silhouette look like one branch shooting upward and another downward.
+        let rail_penalty: f32 = levels
+            .iter()
+            .enumerate()
+            .map(|(i, &level)| level as f32 * angles[i].sin().abs())
+            .sum();
+        collisions * 10_000_000
+            + equal_neighbours * 100_000
+            + missing_levels * 5_000
+            + big_jumps * 400
+            + max_level * 100
+            + sum_levels * 5
+            + (rail_penalty * 100.0).round() as u64
     }
 
     /// Children of an expanded folder radiate outward from that folder's right edge. Dense
@@ -704,8 +825,6 @@ pub(super) fn compute_fan_layout(
     let _ = tree;
     match (preset.direction, preset.style) {
         (CanvasDirection::Right | CanvasDirection::Left, CanvasStyle::Repel) => {
-            let half = FAN_HALF_DEG.to_radians();
-            b.assign_angles(0, -half, half);
             b.place_radii(0);
             b.relax_overlaps();
             let mut out = b.into_layout();

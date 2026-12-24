@@ -892,6 +892,83 @@ mod tests {
     }
 
     #[test]
+    fn side_repel_uses_compact_symmetric_stair_tiers() {
+        use crate::settings::{CanvasDirection as D, CanvasPreset, CanvasStyle as S};
+        let (c, tree, v) = dense_flow_fixture();
+        let collapsed: HashSet<String> = tree
+            .folders
+            .iter()
+            .filter(|f| f.id != crate::folders::ROOT)
+            .map(|f| f.id.clone())
+            .collect();
+        let right = compute_layout_with_options(
+            &c,
+            &tree,
+            &v,
+            &collapsed,
+            CanvasPreset::new(D::Right, S::Repel),
+            &NodeSizes::default(),
+        );
+        let root = right.node("").unwrap();
+        let rc = root.center();
+        let polar = |n: &LayoutNode| -> (f32, f32) {
+            let (cx, cy) = n.center();
+            let x = (cx - rc.0) * 0.5;
+            let y = cy - rc.1;
+            (y.atan2(x), x.hypot(y))
+        };
+        let mut tops: Vec<_> = right
+            .nodes
+            .iter()
+            .filter(|n| n.parent.as_deref() == Some(""))
+            .collect();
+        tops.sort_by(|a, b| polar(a).0.total_cmp(&polar(b).0));
+        let levels: Vec<i32> = tops
+            .iter()
+            .map(|n| {
+                ((polar(n).1 - crate::ui::fan::TOP_BASE_RADIUS) / crate::ui::fan::SIDE_STAIR_STEP)
+                    .round() as i32
+            })
+            .collect();
+        assert!(tops.len() >= 5);
+        assert!(levels.iter().copied().collect::<HashSet<_>>().len() >= 3);
+        for pair in levels.windows(2) {
+            assert!((pair[0] - pair[1]).abs() <= 2);
+        }
+        assert_eq!(levels, levels.iter().rev().copied().collect::<Vec<_>>());
+        for i in 0..tops.len() {
+            for j in i + 1..tops.len() {
+                assert!(!overlaps(tops[i], tops[j]));
+            }
+        }
+        let mean_y = tops.iter().map(|n| n.center().1).sum::<f32>() / tops.len() as f32;
+        assert!(
+            (mean_y - rc.1).abs() < 0.01,
+            "stair pattern must stay vertically balanced"
+        );
+        let angles: Vec<f32> = tops.iter().map(|n| polar(n).0).collect();
+        let first_gap = angles[1] - angles[0];
+        for pair in angles.windows(2) {
+            assert!((pair[1] - pair[0] - first_gap).abs() < 0.001);
+        }
+        let left = compute_layout_with_options(
+            &c,
+            &tree,
+            &v,
+            &collapsed,
+            CanvasPreset::new(D::Left, S::Repel),
+            &NodeSizes::default(),
+        );
+        for n in &tops {
+            let m = left.node(&n.key).unwrap();
+            let (rcx, rcy) = n.center();
+            let (lcx, lcy) = m.center();
+            assert!(((rcx - rc.0) + (lcx - rc.0)).abs() < 0.01);
+            assert!((rcy - lcy).abs() < 0.01);
+        }
+    }
+
+    #[test]
     fn custom_sizes_apply_in_auto_and_manual_layouts_without_changing_coordinates_file() {
         let (c, tree, v) = dense_flow_fixture();
         let mut sizes = NodeSizes::default();
