@@ -187,11 +187,22 @@ pub fn verify_manifest(text: &str) -> Result<Manifest, String> {
     verify_manifest_text(text, &key)
 }
 
-fn fetch_text(url: &str, timeout: Duration) -> Result<String, String> {
-    let agent = ureq::AgentBuilder::new()
+fn https_agent(timeout: Duration) -> Result<ureq::Agent, String> {
+    // ureq's `native-tls` feature only compiles the backend; it deliberately does not install
+    // it as the default connector. Leaving this builder off produces an HTTPS agent with
+    // `NoTlsConfig`, which fails every request before touching the network.
+    let tls = native_tls::TlsConnector::builder()
+        .build()
+        .map_err(|e| format!("无法初始化系统 TLS：{e}"))?;
+    Ok(ureq::AgentBuilder::new()
         .timeout(timeout)
         .redirects(5)
-        .build();
+        .tls_connector(Arc::new(tls))
+        .build())
+}
+
+fn fetch_text(url: &str, timeout: Duration) -> Result<String, String> {
+    let agent = https_agent(timeout)?;
     let response = agent
         .get(url)
         .set("User-Agent", "Woodnote-Updater")
@@ -243,10 +254,7 @@ fn sha256_file(path: &Path) -> Result<[u8; 32], String> {
 }
 
 fn download_candidate(url: &str, manifest: &Manifest, dest: &Path) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(DOWNLOAD_TIMEOUT)
-        .redirects(5)
-        .build();
+    let agent = https_agent(DOWNLOAD_TIMEOUT)?;
     let response = agent
         .get(url)
         .set("User-Agent", "Woodnote-Updater")
