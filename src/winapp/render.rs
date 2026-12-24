@@ -162,6 +162,8 @@ impl WinApp {
             all_open: self.core.canvas_all_expanded(),
             preset: self.core.settings.canvas_preset,
             layout_menu_open: self.layout_menu_open,
+            grouping: self.core.settings.grouping,
+            group_menu_open: self.group_menu_open,
             scanning: self.scanning || self.deep_rx.is_some(),
             deep_active: self.deep_progress.is_some(),
             deep_candidates: self
@@ -349,6 +351,9 @@ impl WinApp {
                     stats.canvas_ns += stage.elapsed().as_nanos();
                 }
             }
+            if self.group_menu_open {
+                self.draw_group_menu();
+            }
             if self.layout_menu_open {
                 self.draw_layout_menu(w, h);
             }
@@ -379,6 +384,9 @@ impl WinApp {
         self.draw_status(w, h);
         if let Some(ed) = self.editor.clone() {
             self.draw_editor_backdrop(&ed);
+        }
+        if self.group_menu_open {
+            self.draw_group_menu();
         }
         if self.layout_menu_open {
             self.draw_layout_menu(w, h);
@@ -1642,7 +1650,7 @@ impl WinApp {
                             dot_r * 2.0,
                             WARM.branch(idx).argb(235),
                         );
-                        let name = self.core.folders.name_of(&n.key).to_string();
+                        let name = self.core.folder_name(&n.key).to_string();
                         let fs = (15.0 * z).clamp(8.0, 22.0);
                         let lx = sx + 34.0 * z;
                         let lw = (sw - 88.0 * z).max(24.0);
@@ -1735,7 +1743,7 @@ impl WinApp {
                             }
                         }
                     } else if z > 0.18 {
-                        let name = self.core.folders.name_of(&n.key);
+                        let name = self.core.folder_name(&n.key);
                         let lx = sx + 16.0 * z;
                         let lw = (sw - 24.0 * z).max(24.0);
                         self.folder_labels.insert(
@@ -2684,8 +2692,14 @@ impl WinApp {
         }
 
         // Right-side actions.
-        let mut actions = vec![Action::NewFolder, Action::Refresh, Action::DeepScan];
+        let mut actions = vec![
+            Action::GroupingMenu,
+            Action::NewFolder,
+            Action::Refresh,
+            Action::DeepScan,
+        ];
         let mut btn_labels = vec![
+            format!("分组·{} ▾", self.core.settings.grouping.label()),
             "+ 新建".to_string(),
             if self.scanning {
                 "刷新中…".into()
@@ -2708,6 +2722,7 @@ impl WinApp {
                     + match action {
                         Action::More => 38.0,
                         Action::NewFolder => 28.0,
+                        Action::GroupingMenu => 30.0,
                         _ => 22.0,
                     },
             );
@@ -2797,8 +2812,12 @@ impl WinApp {
         let mut bx_btn = buttons_start;
         for i in 0..actions.len() {
             let action = actions[i];
-            let hovered = self.hover_action == Some(action);
+            let hovered = self.hover_action == Some(action)
+                || (action == Action::GroupingMenu && self.group_menu_open);
             let rect = (bx_btn, inner_y, bwid[i], inner_h);
+            if action == Action::GroupingMenu {
+                self.group_button_rect = rect;
+            }
             match action {
                 Action::NewFolder => {
                     let base = if hovered {
@@ -3202,6 +3221,110 @@ impl WinApp {
             8.0,
             color,
         );
+    }
+
+    fn draw_group_menu(&mut self) {
+        use woodnote::settings::GroupingMode;
+        self.group_menu_hits.clear();
+        let (ax, ay, aw, ah) = self.group_button_rect;
+        if aw <= 0.0 {
+            return;
+        }
+        let modes = [GroupingMode::Category, GroupingMode::Initial];
+        let current = self.core.settings.grouping;
+        let hovered = self.hover_action;
+        let menu_w = 158.0;
+        let view_w = self.client_w as f32;
+        let menu_x = ax.min((view_w - menu_w - 12.0).max(8.0));
+        let menu_y = ay + ah + 8.0;
+        let pad = 6.0;
+        let row_h = 36.0;
+        let menu_h = pad * 2.0 + row_h * modes.len() as f32;
+        let mut hits = Vec::new();
+        let g = &mut self.gdip;
+        g.round_rect(
+            menu_x + 2.0,
+            menu_y + 8.0,
+            menu_w,
+            menu_h,
+            14.0,
+            Some(WARM.shadow.argb(42)),
+            None,
+        );
+        g.round_rect(
+            menu_x,
+            menu_y,
+            menu_w,
+            menu_h,
+            14.0,
+            Some(WARM.panel.opaque()),
+            Some((WARM.border.argb(235), 1.0)),
+        );
+        for (i, mode) in modes.into_iter().enumerate() {
+            let row = (
+                menu_x + pad,
+                menu_y + pad + i as f32 * row_h,
+                menu_w - pad * 2.0,
+                row_h,
+            );
+            let action = Action::SetGrouping(mode);
+            let active = current == mode;
+            let hot = hovered == Some(action);
+            if active || hot {
+                g.fill_round_rect(
+                    row.0,
+                    row.1 + 2.0,
+                    row.2,
+                    row.3 - 4.0,
+                    9.0,
+                    if active {
+                        WARM.accent.argb(25)
+                    } else {
+                        WARM.panel_alt.argb(215)
+                    },
+                );
+            }
+            g.draw_text_aligned(
+                row.0 + 14.0,
+                row.1,
+                row.2 - 46.0,
+                row.3,
+                mode.label(),
+                12.8,
+                if active { WARM.accent } else { WARM.ink_soft },
+                246,
+                active,
+                0,
+            );
+            if active {
+                let cxk = row.0 + row.2 - 20.0;
+                let cyk = row.1 + row.3 * 0.5;
+                g.draw_line(
+                    cxk - 5.0,
+                    cyk,
+                    cxk - 1.0,
+                    cyk + 4.0,
+                    WARM.accent.argb(230),
+                    1.7,
+                );
+                g.draw_line(
+                    cxk - 1.0,
+                    cyk + 4.0,
+                    cxk + 6.0,
+                    cyk - 4.0,
+                    WARM.accent.argb(230),
+                    1.7,
+                );
+            }
+            hits.push(HitRegion {
+                x: row.0,
+                y: row.1,
+                w: row.2,
+                h: row.3,
+                action,
+            });
+        }
+        self.group_menu_hits = hits;
     }
 
     fn draw_layout_menu(&mut self, _w: f32, _h: f32) {

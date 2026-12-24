@@ -27,7 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use woodnote::app::App;
 use woodnote::scan::deep::{self, DeepProgress};
 use woodnote::scan::{portable, registry, start_menu, steam, store_apps, ScanBatch, SourceStatus};
-use woodnote::settings::{CanvasDirection, CanvasMode, CanvasPreset, CanvasStyle, ViewMode};
+use woodnote::settings::{
+    CanvasDirection, CanvasMode, CanvasPreset, CanvasStyle, GroupingMode, ViewMode,
+};
 use woodnote::ui::layout::LayoutKind;
 
 use crate::gdi::{BackBuffer, GdiPlus};
@@ -59,6 +61,8 @@ pub enum Action {
     LayoutDirection(CanvasDirection),
     LayoutStyle(CanvasStyle),
     ResetCurrentLayout,
+    GroupingMenu,
+    SetGrouping(GroupingMode),
     TitleMinimize,
     TitleMaximize,
     TitleClose,
@@ -173,6 +177,8 @@ pub struct FrameCacheKey {
     pub all_open: bool,
     pub preset: CanvasPreset,
     pub layout_menu_open: bool,
+    pub grouping: GroupingMode,
+    pub group_menu_open: bool,
     pub scanning: bool,
     pub deep_active: bool,
     pub deep_candidates: usize,
@@ -296,9 +302,12 @@ pub struct WinApp {
     pub ready_update: Option<ReadyUpdate>,
     pub modal: Option<Modal>,
     pub layout_menu_open: bool,
+    pub group_menu_open: bool,
     pub layout_flyout: Option<CanvasDirection>,
     pub layout_menu_hits: Vec<HitRegion>,
     pub layout_button_rect: UiRect,
+    pub group_menu_hits: Vec<HitRegion>,
+    pub group_button_rect: UiRect,
     pub exit_after_update_choice: bool,
 }
 
@@ -515,9 +524,12 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         ready_update: None,
         modal: None,
         layout_menu_open: false,
+        group_menu_open: false,
         layout_flyout: None,
         layout_menu_hits: Vec::new(),
         layout_button_rect: (0.0, 0.0, 0.0, 0.0),
+        group_menu_hits: Vec::new(),
+        group_button_rect: (0.0, 0.0, 0.0, 0.0),
         exit_after_update_choice: false,
     });
     let ptr = Box::into_raw(state);
@@ -1135,6 +1147,7 @@ impl WinApp {
         }
         self.modal = Some(Modal::Settings);
         self.layout_menu_open = false;
+        self.group_menu_open = false;
         self.layout_flyout = None;
         self.invalidate();
     }
@@ -1450,6 +1463,7 @@ impl WinApp {
             }
             WM_CLOSE => {
                 self.layout_menu_open = false;
+                self.group_menu_open = false;
                 self.layout_flyout = None;
                 self.modal = Some(Modal::CloseConfirm);
                 self.invalidate();

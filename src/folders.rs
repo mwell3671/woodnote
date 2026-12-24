@@ -45,6 +45,14 @@ impl Default for FolderTree {
 }
 
 impl FolderTree {
+    /// Ephemeral display-only tree (used by alphabetical grouping). It is never saved.
+    pub fn virtual_tree(folders: Vec<Folder>) -> Self {
+        Self {
+            folders,
+            next_id: 1,
+        }
+    }
+
     pub fn default_tree() -> Self {
         let mut folders = Vec::new();
         let mut pos = 0;

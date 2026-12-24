@@ -2464,6 +2464,12 @@ fn is_windows_builtin(item: &AppItem) -> bool {
 /// Offline, conservative classification of a newly discovered launchable app.
 /// `None` deliberately means "leave this in 待分类 for the user".
 pub fn classify(item: &AppItem) -> Option<&'static str> {
+    if let Some(category) = crate::app_catalog::lookup(item) {
+        return Some(category);
+    }
+    if item.kind == ItemKind::Script {
+        return Some(CAT_DEV);
+    }
     if item.kind == ItemKind::Steam {
         return Some(CAT_GAMES);
     }
@@ -2748,7 +2754,7 @@ mod tests {
                 "Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
                 "Microsoft Corporation",
             )),
-            Some("cat09")
+            Some(CAT_MEDIA)
         );
         assert_eq!(
             classify(&item(
@@ -2819,7 +2825,7 @@ mod tests {
                 "Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
                 "Microsoft Corporation",
             )),
-            Some(CAT_BUILTIN)
+            Some(CAT_MEDIA)
         );
         // Real AppsFolder entry for Settings: publisher is empty and the package
         // family starts with `windows.`, not `microsoft.`.
@@ -2841,6 +2847,82 @@ mod tests {
             )),
             None
         );
+    }
+
+    #[test]
+    fn curated_catalog_beats_wrapper_executables_and_fixes_steam_tools() {
+        let cases = [
+            (
+                ItemKind::Exe,
+                "Anaconda Prompt",
+                r"C:\Windows\System32\cmd.exe",
+                "",
+                CAT_DEV,
+            ),
+            (
+                ItemKind::Exe,
+                "Developer PowerShell for VS",
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "",
+                CAT_DEV,
+            ),
+            (
+                ItemKind::Exe,
+                "Unity Hub",
+                r"C:\Program Files\Unity Hub\Unity Hub.exe",
+                "",
+                CAT_DEV,
+            ),
+            (
+                ItemKind::Steam,
+                "OBS Studio",
+                "steam://rungameid/1905180",
+                "",
+                CAT_MEDIA,
+            ),
+            (
+                ItemKind::StoreApp,
+                "电影和电视",
+                "Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo",
+                "",
+                CAT_MEDIA,
+            ),
+            (
+                ItemKind::Exe,
+                "Geek Uninstaller",
+                r"E:\geek卸载软件\geek.exe",
+                "",
+                CAT_SECURITY,
+            ),
+            (
+                ItemKind::Exe,
+                "远程桌面连接",
+                r"C:\Windows\system32\mstsc.exe",
+                "",
+                CAT_BUILTIN,
+            ),
+            (
+                ItemKind::Exe,
+                "Access 2024",
+                r"C:\Program Files\Microsoft Office\root\Office16\MSACCESS.EXE",
+                "Microsoft Corporation",
+                CAT_OFFICE,
+            ),
+            (
+                ItemKind::Script,
+                "My Automation",
+                r"C:\Windows\System32\wscript.exe",
+                "",
+                CAT_DEV,
+            ),
+        ];
+        for (kind, name, target, publisher, want) in cases {
+            assert_eq!(
+                classify(&item(kind, name, target, publisher)),
+                Some(want),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -2951,7 +3033,7 @@ mod tests {
         assert_eq!(catalog.get("auto-photo").unwrap().folder_id, CAT_DESIGN);
         assert_eq!(catalog.get("auto-sleepy").unwrap().folder_id, CAT_MEDIA);
         assert_eq!(catalog.get("auto-sleepy").unwrap().status, "dormant");
-        assert_eq!(catalog.get("auto-store").unwrap().folder_id, CAT_BUILTIN);
+        assert_eq!(catalog.get("auto-store").unwrap().folder_id, CAT_MEDIA);
         assert_eq!(catalog.get("manual-photo").unwrap().folder_id, "cat01");
         assert_eq!(catalog.get("fixed-inbox").unwrap().folder_id, F_INBOX);
         assert_eq!(catalog.get("locked-photo").unwrap().folder_id, F_INBOX);

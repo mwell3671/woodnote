@@ -140,11 +140,43 @@ impl CanvasPreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupingMode {
+    #[default]
+    Category,
+    Initial,
+}
+
+impl GroupingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Category => "category",
+            Self::Initial => "initial",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "initial" => Self::Initial,
+            _ => Self::Category,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Category => "自分类",
+            Self::Initial => "首字母",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub view: ViewMode,
     pub canvas_mode: CanvasMode,
     pub canvas_preset: CanvasPreset,
+    /// Category uses the real folder tree; Initial is a transient alphabetical view.
+    pub grouping: GroupingMode,
     pub animation: bool,
     pub show_system: bool,
     pub show_hidden: bool,
@@ -180,6 +212,7 @@ impl Default for Settings {
             view: ViewMode::Outline,
             canvas_mode: CanvasMode::Life,
             canvas_preset: CanvasPreset::default(),
+            grouping: GroupingMode::Category,
             animation: true,
             show_system: false,
             show_hidden: false,
@@ -231,6 +264,7 @@ impl Settings {
                 "canvas_style",
                 self.canvas_preset.style.as_str().to_string(),
             ),
+            ("group_mode", self.grouping.as_str().to_string()),
             ("animation", bool_s(self.animation)),
             ("show_system", bool_s(self.show_system)),
             ("show_hidden", bool_s(self.show_hidden)),
@@ -290,6 +324,7 @@ impl Settings {
                     s.canvas_preset.direction = CanvasDirection::parse(v);
                 }
                 "canvas_style" => s.canvas_preset.style = CanvasStyle::parse(v),
+                "group_mode" => s.grouping = GroupingMode::parse(v),
                 // Legacy flat modes stay readable so an upgrade keeps the closest arrangement.
                 "canvas_flow" => s.canvas_preset = CanvasPreset::parse(v),
                 "animation" => s.animation = v != "0",

@@ -504,6 +504,11 @@ impl WinApp {
                 Err(e) => self.set_status(e, true),
             },
             Action::ModeEdit => {
+                if self.core.is_initial_grouping() {
+                    self.set_status("首字母分组仅用于浏览，请先切回自分类再编辑", true);
+                    self.invalidate();
+                    return;
+                }
                 match self.core.set_canvas_mode(CanvasMode::Edit) {
                     Ok(()) => {
                         self.set_status(
@@ -565,6 +570,7 @@ impl WinApp {
             }
             Action::TitleClose => {
                 self.layout_menu_open = false;
+                self.group_menu_open = false;
                 self.layout_flyout = None;
                 self.modal = Some(Modal::CloseConfirm);
                 self.invalidate();
@@ -600,6 +606,32 @@ impl WinApp {
                 self.modal = Some(Modal::ResetLayout);
                 self.invalidate();
                 return;
+            }
+            Action::GroupingMenu => {
+                self.layout_menu_open = false;
+                self.layout_flyout = None;
+                self.group_menu_open = !self.group_menu_open;
+                self.invalidate();
+                return;
+            }
+            Action::SetGrouping(mode) => {
+                self.group_menu_open = false;
+                match self.core.set_grouping(mode) {
+                    Ok(changed) => {
+                        if changed && self.core.settings.view == ViewMode::Canvas {
+                            self.refit_canvas();
+                        }
+                        self.set_status(
+                            if mode == woodnote::settings::GroupingMode::Initial {
+                                "已切换为首字母分组 · 仅用于浏览，不改动原分类和手工位置"
+                            } else {
+                                "已切回自分类"
+                            },
+                            false,
+                        );
+                    }
+                    Err(e) => self.set_status(e, true),
+                }
             }
         }
         if self.core.settings.view == ViewMode::Canvas
@@ -702,6 +734,11 @@ impl WinApp {
         self.toolbar_hits
             .iter()
             .find(|h| h.contains(x, y))
+            .or_else(|| {
+                self.group_menu_open
+                    .then(|| self.group_menu_hits.iter().find(|h| h.contains(x, y)))
+                    .flatten()
+            })
             .or_else(|| {
                 self.layout_menu_open
                     .then(|| {
@@ -1435,7 +1472,17 @@ impl WinApp {
                 self.layout_menu_open = false;
                 self.layout_flyout = None;
             }
+            if self.group_menu_open
+                && !matches!(action, Action::GroupingMenu | Action::SetGrouping(_))
+            {
+                self.group_menu_open = false;
+            }
             self.trigger_action(action);
+            return;
+        }
+        if self.group_menu_open {
+            self.group_menu_open = false;
+            self.invalidate();
             return;
         }
         if self.layout_menu_open {
@@ -1483,11 +1530,12 @@ impl WinApp {
                 };
                 let row = self.core.rows[idx].clone();
                 self.selected = Some(row.key.clone());
-                let draggable = match row.kind {
-                    RowKind::App => true,
-                    RowKind::Folder => !FolderTree::protected(&row.key),
-                    RowKind::Root => false,
-                };
+                let draggable = !self.core.is_initial_grouping()
+                    && match row.kind {
+                        RowKind::App => true,
+                        RowKind::Folder => !FolderTree::protected(&row.key),
+                        RowKind::Root => false,
+                    };
                 if draggable {
                     let kind = if row.kind == RowKind::Folder {
                         LayoutKind::Folder
@@ -1526,7 +1574,7 @@ impl WinApp {
                 }
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
                     self.selected = Some(key.clone());
-                    if kind != LayoutKind::Root {
+                    if kind != LayoutKind::Root && !self.core.is_initial_grouping() {
                         self.reset_frame_stats();
                         if self.core.settings.canvas_mode == CanvasMode::Edit
                             && self.resize_handle_at(mx, my).as_deref() == Some(key.as_str())
@@ -1542,7 +1590,7 @@ impl WinApp {
                         let ghost_h = node.map(|n| n.h).unwrap_or(36.0);
                         let color_idx = node.map(|n| n.color_idx).unwrap_or(0);
                         let label = if kind == LayoutKind::Folder {
-                            self.core.folders.name_of(&key).to_string()
+                            self.core.folder_name(&key).to_string()
                         } else {
                             self.core
                                 .catalog
@@ -2571,9 +2619,10 @@ impl WinApp {
             self.show_settings_window();
             return;
         }
-        if vk == VK_ESCAPE.0 && self.layout_menu_open {
+        if vk == VK_ESCAPE.0 && (self.layout_menu_open || self.group_menu_open) {
             self.layout_menu_open = false;
             self.layout_flyout = None;
+            self.group_menu_open = false;
             self.invalidate();
             return;
         }

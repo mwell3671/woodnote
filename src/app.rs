@@ -7,7 +7,8 @@ use crate::layout::{ManualLayout, ManualLayouts, NodeSizes};
 use crate::merge::{claim_if_needed, RegistryRecord, ScanReport};
 use crate::model::AppItem;
 use crate::settings::{
-    is_managed_canvas_background, CanvasMode, CanvasPreset, Settings, ViewMode, AUTO_CLASSIFY_REV,
+    is_managed_canvas_background, CanvasMode, CanvasPreset, GroupingMode, Settings, ViewMode,
+    AUTO_CLASSIFY_REV,
 };
 use crate::ui::layout::{compute_layout_with_options, manual_layout_nodes_with_options, Layout};
 use crate::ui::outline::{build_outline, OutlineRow};
@@ -26,6 +27,7 @@ pub struct DataPaths {
     pub settings: PathBuf,
     pub sources: PathBuf,
     pub canvas_state: PathBuf,
+    pub alpha_state: PathBuf,
 }
 
 impl DataPaths {
@@ -40,6 +42,7 @@ impl DataPaths {
             settings: dir.join("settings.tsv"),
             sources: dir.join("sources.txt"),
             canvas_state: dir.join("canvas_collapsed.txt"),
+            alpha_state: dir.join("alpha_collapsed.txt"),
             dir,
         }
     }
@@ -49,6 +52,11 @@ pub struct App {
     pub paths: DataPaths,
     pub catalog: Catalog,
     pub folders: FolderTree,
+    /// Temporary alphabetical view models. The canonical catalog/folders above are
+    /// never rewritten while this mode is active.
+    pub group_catalog: Option<Catalog>,
+    pub group_folders: Option<FolderTree>,
+    pub alpha_outline_collapsed: HashSet<String>,
     /// The active preset's hand-placed coordinates. Other presets stay in `manuals`.
     pub manual: ManualLayout,
     pub manuals: ManualLayouts,
@@ -90,10 +98,8 @@ impl App {
                 let _ = settings.save(&paths.settings);
             }
         }
-        let v = ViewOptions::default();
-        let view = build_view(&catalog, &folders, &v);
-        let rows = build_outline(&catalog, &folders, &view);
         let canvas_collapsed = load_canvas_collapsed(&paths.canvas_state, &folders);
+        let alpha_outline_collapsed = load_plain_set(&paths.alpha_state);
         let sizes = NodeSizes::load(&paths.sizes).unwrap_or_default();
         let mut manuals = ManualLayouts::load(&paths.layouts).unwrap_or_default();
         if !paths.layouts.exists() && paths.layout.exists() {
@@ -108,14 +114,35 @@ impl App {
             }
         }
         let manual = manuals.take(settings.canvas_preset);
-        let layout = compute_layout_with_options(
-            &catalog,
-            &folders,
-            &view,
-            &canvas_collapsed,
-            settings.canvas_preset,
-            &sizes,
-        );
+        let initial_view = settings.grouping == GroupingMode::Initial;
+        let group_catalog = initial_view.then(|| crate::grouping::build_catalog(&catalog));
+        let group_folders =
+            initial_view.then(|| crate::grouping::build_tree(&alpha_outline_collapsed));
+        let view_catalog = group_catalog.as_ref().unwrap_or(&catalog);
+        let view_folders = group_folders.as_ref().unwrap_or(&folders);
+        let v = ViewOptions::default();
+        let view = build_view(view_catalog, view_folders, &v);
+        let rows = build_outline(view_catalog, view_folders, &view);
+        let layout = if initial_view || manual.is_empty() {
+            compute_layout_with_options(
+                view_catalog,
+                view_folders,
+                &view,
+                &canvas_collapsed,
+                settings.canvas_preset,
+                &sizes,
+            )
+        } else {
+            manual_layout_nodes_with_options(
+                view_catalog,
+                view_folders,
+                &view,
+                &manual.coords,
+                &canvas_collapsed,
+                settings.canvas_preset,
+                &sizes,
+            )
+        };
         if settings.canvas_layout_rev != crate::settings::CANVAS_LAYOUT_REV {
             if manual.is_empty() {
                 // Automatic geometry changed. Refit on first launch instead of showing the new
@@ -140,6 +167,9 @@ impl App {
             paths,
             catalog,
             folders,
+            group_catalog,
+            group_folders,
+            alpha_outline_collapsed,
             manual,
             manuals,
             sizes,
@@ -175,26 +205,72 @@ impl App {
         !self.manual.is_empty()
     }
 
-    fn apply_layout(&mut self, keep_motion: bool) {
-        self.layout = if self.manual_layout() {
-            manual_layout_nodes_with_options(
-                &self.catalog,
-                &self.folders,
-                &self.view,
-                &self.manual.coords,
-                &self.canvas_collapsed,
-                self.settings.canvas_preset,
-                &self.sizes,
-            )
+    pub fn is_initial_grouping(&self) -> bool {
+        self.settings.grouping == GroupingMode::Initial
+    }
+
+    pub fn active_catalog(&self) -> &Catalog {
+        self.group_catalog.as_ref().unwrap_or(&self.catalog)
+    }
+
+    pub fn active_folders(&self) -> &FolderTree {
+        self.group_folders.as_ref().unwrap_or(&self.folders)
+    }
+
+    pub fn folder_name(&self, id: &str) -> &str {
+        self.active_folders().name_of(id)
+    }
+
+    pub fn refresh_grouping_sources(&mut self) {
+        if self.is_initial_grouping() {
+            self.group_catalog = Some(crate::grouping::build_catalog(&self.catalog));
+            self.group_folders = Some(crate::grouping::build_tree(&self.alpha_outline_collapsed));
         } else {
-            compute_layout_with_options(
-                &self.catalog,
-                &self.folders,
-                &self.view,
-                &self.canvas_collapsed,
-                self.settings.canvas_preset,
-                &self.sizes,
-            )
+            self.group_catalog = None;
+            self.group_folders = None;
+        }
+    }
+
+    pub fn set_grouping(&mut self, mode: GroupingMode) -> Result<bool, String> {
+        if self.settings.grouping == mode {
+            return Ok(false);
+        }
+        let old = self.settings.grouping;
+        self.settings.grouping = mode;
+        self.rebuild(true);
+        if let Err(e) = self.save_settings() {
+            self.settings.grouping = old;
+            self.rebuild(true);
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    fn apply_layout(&mut self, keep_motion: bool) {
+        let initial = self.is_initial_grouping();
+        self.layout = {
+            let catalog = self.group_catalog.as_ref().unwrap_or(&self.catalog);
+            let folders = self.group_folders.as_ref().unwrap_or(&self.folders);
+            if !initial && self.manual_layout() {
+                manual_layout_nodes_with_options(
+                    catalog,
+                    folders,
+                    &self.view,
+                    &self.manual.coords,
+                    &self.canvas_collapsed,
+                    self.settings.canvas_preset,
+                    &self.sizes,
+                )
+            } else {
+                compute_layout_with_options(
+                    catalog,
+                    folders,
+                    &self.view,
+                    &self.canvas_collapsed,
+                    self.settings.canvas_preset,
+                    &self.sizes,
+                )
+            }
         };
         let life_canvas =
             self.settings.view == ViewMode::Canvas && self.settings.canvas_mode == CanvasMode::Life;
@@ -217,8 +293,13 @@ impl App {
     pub fn rebuild(&mut self, keep_motion: bool) {
         let started = std::time::Instant::now();
         let opts = self.options();
-        self.view = build_view(&self.catalog, &self.folders, &opts);
-        self.rows = build_outline(&self.catalog, &self.folders, &self.view);
+        self.refresh_grouping_sources();
+        {
+            let catalog = self.group_catalog.as_ref().unwrap_or(&self.catalog);
+            let folders = self.group_folders.as_ref().unwrap_or(&self.folders);
+            self.view = build_view(catalog, folders, &opts);
+            self.rows = build_outline(catalog, folders, &self.view);
+        }
         self.apply_layout(keep_motion);
         self.layout_ns_total += started.elapsed().as_nanos();
         self.layout_calls += 1;
@@ -449,6 +530,16 @@ impl App {
     }
 
     pub fn toggle_expanded(&mut self, id: &str) -> Result<(), String> {
+        if self.is_initial_grouping() {
+            if self.group_folders.as_ref().is_none_or(|t| !t.contains(id)) {
+                return Ok(());
+            }
+            if !self.alpha_outline_collapsed.remove(id) {
+                self.alpha_outline_collapsed.insert(id.to_string());
+            }
+            self.rebuild(true);
+            return self.save_alpha_state();
+        }
         let Some(f) = self.folders.get(id) else {
             return Ok(());
         };
@@ -463,16 +554,17 @@ impl App {
     }
 
     pub fn canvas_all_expanded(&self) -> bool {
-        !self.folders.folders.is_empty()
-            && self
-                .folders
+        let folders = self.active_folders();
+        !folders.folders.is_empty()
+            && folders
                 .folders
                 .iter()
                 .all(|f| f.id == ROOT || !self.canvas_collapsed.contains(&f.id))
     }
 
     pub fn canvas_all_gathered(&self) -> bool {
-        let mut folders = self.folders.folders.iter().filter(|f| f.id != ROOT);
+        let folders = self.active_folders();
+        let mut folders = folders.folders.iter().filter(|f| f.id != ROOT);
         let mut any = false;
         for folder in &mut folders {
             any = true;
@@ -484,10 +576,17 @@ impl App {
     }
 
     pub fn expand_all_canvas_branches(&mut self) -> Result<bool, String> {
-        if self.canvas_collapsed.is_empty() {
+        let active: HashSet<String> = self
+            .active_folders()
+            .folders
+            .iter()
+            .map(|f| f.id.clone())
+            .collect();
+        let before = self.canvas_collapsed.len();
+        self.canvas_collapsed.retain(|id| !active.contains(id));
+        if self.canvas_collapsed.len() == before {
             return Ok(false);
         }
-        self.canvas_collapsed.clear();
         self.rebuild(true);
         self.save_canvas_state()?;
         Ok(true)
@@ -495,17 +594,20 @@ impl App {
 
     /// Collapse every non-root folder so only the root and first-level directories stay visible.
     pub fn gather_canvas_branches(&mut self) -> Result<bool, String> {
-        let all: HashSet<String> = self
-            .folders
+        let active: Vec<String> = self
+            .active_folders()
             .folders
             .iter()
             .filter(|f| f.id != ROOT)
             .map(|f| f.id.clone())
             .collect();
-        if self.canvas_collapsed == all {
+        if active.iter().all(|id| self.canvas_collapsed.contains(id)) {
             return Ok(false);
         }
-        self.canvas_collapsed = all;
+        let active_set: HashSet<&str> = active.iter().map(String::as_str).collect();
+        self.canvas_collapsed
+            .retain(|id| !active_set.contains(id.as_str()));
+        self.canvas_collapsed.extend(active);
         self.rebuild(true);
         self.save_canvas_state()?;
         Ok(true)
@@ -513,7 +615,7 @@ impl App {
 
     /// Toggle a branch in the mind-map only; the outline keeps its own expansion state.
     pub fn toggle_canvas_expanded(&mut self, id: &str) -> Result<(), String> {
-        if id == ROOT || !self.folders.contains(id) {
+        if id == ROOT || !self.active_folders().contains(id) {
             return Ok(());
         }
         if !self.canvas_collapsed.remove(id) {
@@ -560,7 +662,14 @@ impl App {
             .map_err(|e| format!("替换画布折叠状态失败：{e}"))
     }
 
+    pub fn save_alpha_state(&self) -> Result<(), String> {
+        save_plain_set(&self.paths.alpha_state, &self.alpha_outline_collapsed)
+    }
+
     pub fn create_folder(&mut self, parent: &str, name: &str) -> Result<String, String> {
+        if self.is_initial_grouping() {
+            return Err("首字母分组仅用于浏览，请先切回自分类".into());
+        }
         let id = self.folders.create(parent, name)?;
         self.rebuild(true);
         self.save_folders()?;
@@ -569,6 +678,9 @@ impl App {
 
     /// Create a uniquely-named user folder then let the caller rename it inline.
     pub fn create_folder_auto(&mut self, parent: &str) -> Result<String, String> {
+        if self.is_initial_grouping() {
+            return Err("首字母分组仅用于浏览，请先切回自分类".into());
+        }
         let parent =
             if parent == ROOT || self.folders.contains(parent) && !FolderTree::protected(parent) {
                 parent
@@ -589,12 +701,18 @@ impl App {
     }
 
     pub fn rename_folder(&mut self, id: &str, name: &str) -> Result<(), String> {
+        if self.is_initial_grouping() {
+            return Err("首字母分组仅用于浏览，请先切回自分类".into());
+        }
         self.folders.rename(id, name)?;
         self.rebuild(true);
         self.save_folders()
     }
 
     pub fn delete_folder(&mut self, id: &str) -> Result<(), String> {
+        if self.is_initial_grouping() {
+            return Err("首字母分组仅用于浏览，请先切回自分类".into());
+        }
         if FolderTree::protected(id) {
             return Err("内置文件夹不可删除".into());
         }
@@ -615,12 +733,18 @@ impl App {
     }
 
     pub fn move_sibling(&mut self, id: &str, delta: i32) -> Result<(), String> {
+        if self.is_initial_grouping() {
+            return Err("首字母分组仅用于浏览，请先切回自分类".into());
+        }
         self.folders.move_sibling(id, delta)?;
         self.rebuild(true);
         self.save_folders()
     }
 
     pub fn move_item_to(&mut self, item_id: &str, target_folder: &str) -> Result<bool, String> {
+        if self.is_initial_grouping() {
+            return Err("首字母分组仅用于浏览，请先切回自分类".into());
+        }
         if target_folder != ROOT && !self.folders.contains(target_folder) {
             return Err("目标文件夹不存在".into());
         }
@@ -668,6 +792,9 @@ impl App {
         new_parent: &str,
         index: Option<usize>,
     ) -> Result<bool, String> {
+        if self.is_initial_grouping() {
+            return Err("首字母分组仅用于浏览，请先切回自分类".into());
+        }
         if FolderTree::protected(id) || !self.folders.contains(id) {
             return Ok(false);
         }
@@ -686,6 +813,9 @@ impl App {
 
     /// Persist a snapshot of the current displayed layout as the manual layout.
     pub fn snapshot_manual(&mut self) -> Result<(), String> {
+        if self.is_initial_grouping() {
+            return Ok(());
+        }
         self.manual.coords.clear();
         for n in &self.layout.nodes {
             self.manual.set(&n.key, n.x, n.y);
@@ -694,6 +824,9 @@ impl App {
     }
 
     pub fn mark_manual_changed(&mut self) -> Result<(), String> {
+        if self.is_initial_grouping() {
+            return Ok(());
+        }
         // Called after edit-mode drags updated self.manual and self.layout live.
         self.save_manual()
     }
@@ -726,13 +859,39 @@ impl App {
     }
 }
 
+fn load_plain_set(path: &Path) -> HashSet<String> {
+    std::fs::read_to_string(path)
+        .map(|text| {
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            text.lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| l.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_plain_set(path: &Path, set: &HashSet<String>) -> Result<(), String> {
+    let mut ids: Vec<&String> = set.iter().collect();
+    ids.sort();
+    let text = ids
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tmp = path.with_extension("txt.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("保存折叠状态失败：{e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("替换折叠状态失败：{e}"))
+}
+
 fn load_canvas_collapsed(path: &Path, folders: &FolderTree) -> HashSet<String> {
     if let Ok(text) = std::fs::read_to_string(path) {
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         return text
             .lines()
             .map(|l| l.trim())
-            .filter(|l| !l.is_empty() && folders.contains(l))
+            .filter(|l| !l.is_empty() && (folders.contains(l) || crate::grouping::is_virtual(l)))
             .map(|l| l.to_string())
             .collect();
     }
@@ -772,6 +931,60 @@ mod tests {
             publisher: String::new(),
             source: "t".into(),
         }
+    }
+
+    #[test]
+    fn initial_grouping_is_a_restart_safe_view_and_never_rewrites_categories() {
+        let dir = tmpdir("grouping");
+        let original_folders;
+        let custom_id;
+        {
+            let mut app = App::load(&dir).unwrap();
+            let custom = app.create_folder("cat04", "我的通讯").unwrap();
+            custom_id = custom.clone();
+            let mut wx = sample("wx", "微信", &custom);
+            wx.pinned = false;
+            app.catalog.insert_or_replace(wx);
+            app.catalog
+                .insert_or_replace(sample("word", "Word", "cat01"));
+            app.save_catalog().unwrap();
+            app.manual.set("word", 123.0, 456.0);
+            app.save_manual().unwrap();
+            original_folders = app.folders.clone();
+            assert!(app.set_grouping(GroupingMode::Initial).unwrap());
+            assert!(app.folders.contains(&custom));
+            assert_eq!(app.catalog.get("wx").unwrap().folder_id, custom);
+            assert!(app.is_initial_grouping());
+            assert!(app
+                .rows
+                .iter()
+                .any(|r| r.kind == crate::ui::outline::RowKind::Folder && r.label == "W"));
+            assert!(app
+                .rows
+                .iter()
+                .any(|r| r.kind == crate::ui::outline::RowKind::App && r.label == "微信"));
+            assert!(!app
+                .rows
+                .iter()
+                .any(|r| r.label == "我的通讯" || r.label == "办公与学习"));
+            assert!(app.move_item_to("wx", "cat01").is_err());
+            assert!(app.create_folder("cat01", "不允许").is_err());
+            app.toggle_expanded(&crate::grouping::group_id('W'))
+                .unwrap();
+            assert!(app.alpha_outline_collapsed.contains("initial:W"));
+        }
+        {
+            let mut app = App::load(&dir).unwrap();
+            assert_eq!(app.settings.grouping, GroupingMode::Initial);
+            assert_eq!(app.catalog.get("wx").unwrap().folder_id, custom_id);
+            assert_eq!(app.folders.folders, original_folders.folders);
+            assert!(app.set_grouping(GroupingMode::Category).unwrap());
+            assert!(app.rows.iter().any(|r| r.label == "我的通讯"));
+            assert!(app.rows.iter().any(|r| r.label == "办公与学习"));
+            assert_eq!(app.catalog.get("wx").unwrap().folder_id, custom_id);
+            assert_eq!(app.manual.get("word"), Some((123.0, 456.0)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

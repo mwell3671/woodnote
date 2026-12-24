@@ -219,7 +219,9 @@ pub fn build_view(catalog: &Catalog, tree: &FolderTree, opts: &ViewOptions) -> V
                     }
                 }
                 _ => {
-                    visible.insert(f.id.clone());
+                    if !crate::grouping::is_virtual(&f.id) || data.count_of(&f.id) > 0 {
+                        visible.insert(f.id.clone());
+                    }
                 }
             }
         }
