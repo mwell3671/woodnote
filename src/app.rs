@@ -64,6 +64,8 @@ pub struct App {
     pub canvas_collapsed: HashSet<String>,
     pub scan_summary: String,
     pub deep_summary: String,
+    pub layout_ns_total: u128,
+    pub layout_calls: u64,
 }
 
 impl App {
@@ -142,6 +144,8 @@ impl App {
             canvas_collapsed,
             scan_summary: String::new(),
             deep_summary: String::new(),
+            layout_ns_total: 0,
+            layout_calls: 0,
         };
         let keep = app.manual_layout();
         app.apply_layout(keep);
@@ -200,10 +204,13 @@ impl App {
 
     /// Recompute filtered view, outline rows, canvas layout and spring targets.
     pub fn rebuild(&mut self, keep_motion: bool) {
+        let started = std::time::Instant::now();
         let opts = self.options();
         self.view = build_view(&self.catalog, &self.folders, &opts);
         self.rows = build_outline(&self.catalog, &self.folders, &self.view);
         self.apply_layout(keep_motion);
+        self.layout_ns_total += started.elapsed().as_nanos();
+        self.layout_calls += 1;
     }
 
     pub fn save_catalog(&self) -> Result<(), String> {

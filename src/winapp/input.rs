@@ -612,6 +612,7 @@ impl WinApp {
     }
 
     fn set_branches_open(&mut self, open: bool) {
+        self.reset_frame_stats();
         let result = if open {
             self.core.expand_all_canvas_branches()
         } else {

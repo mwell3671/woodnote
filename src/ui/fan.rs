@@ -194,6 +194,22 @@ impl FanBuilder<'_> {
         kids
     }
 
+    /// Equal-angle sibling sectors, used before the canvas is fully opened. The root's children
+    /// therefore form a regular polygon regardless of how many hidden software items each owns.
+    fn assign_angles_evenly(&mut self, parent: usize, lo: f32, hi: f32) {
+        let kids = self.nodes[parent].children.clone();
+        if kids.is_empty() {
+            return;
+        }
+        let span = (hi - lo) / kids.len() as f32;
+        for (i, &k) in kids.iter().enumerate() {
+            let a = lo + i as f32 * span;
+            let b = a + span;
+            self.nodes[k].angle = (a + b) * 0.5;
+            self.assign_angles_evenly(k, a, b);
+        }
+    }
+
     fn assign_angles(&mut self, parent: usize, lo: f32, hi: f32) {
         let kids = self.nodes[parent].children.clone();
         if kids.is_empty() {
@@ -556,9 +572,10 @@ impl FanBuilder<'_> {
         }
     }
 
-    /// Centre tidy: every branch owns a full-circle sector proportional to its visible card
-    /// count. All cards at one depth share a ring radius; radii grow until no rectangles touch,
-    /// so dense branches claim more arc without hiding any card.
+    /// Centre tidy: before full expansion every sibling group gets equal angles, so five
+    /// visible folders form a regular pentagon. Only once every branch is open does a branch's
+    /// sector widen in proportion to its visible software count (target 3:25). All cards at one
+    /// depth share a ring radius; radii grow until no rectangles touch.
     fn place_center_tidy(&mut self) {
         let n = self.nodes.len();
         if n <= 1 {
@@ -566,7 +583,12 @@ impl FanBuilder<'_> {
         }
         let origin = (ROOT_W * 0.5, ROOT_H * 0.5);
         let start = -std::f32::consts::FRAC_PI_2;
-        self.assign_angles(0, start, start + std::f32::consts::TAU);
+        let end = start + std::f32::consts::TAU;
+        if self.collapsed.is_empty() {
+            self.assign_angles(0, start, end);
+        } else {
+            self.assign_angles_evenly(0, start, end);
+        }
         let max_depth = self
             .nodes
             .iter()

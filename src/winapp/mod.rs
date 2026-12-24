@@ -203,6 +203,13 @@ pub struct FrameStats {
     pub canvas_ns: u128,
     pub chrome_ns: u128,
     pub present_ns: u128,
+    pub edges_ns: u128,
+    pub nodes_ns: u128,
+    pub soft_edges: u64,
+    pub straight_edges: u64,
+    pub detail_nodes: u64,
+    pub simple_nodes: u64,
+    pub physics_ticks: u64,
     pub last_frame: Option<Instant>,
     pub gaps_ms: Vec<f32>,
 }
@@ -476,20 +483,27 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         hover_anim: 0.0,
         suppress_capture_lost: false,
         auto_fit: false,
-        frame_stats: std::env::var_os("WOODNOTE_FRAME_LOG")
-            .is_some()
-            .then(|| FrameStats {
-                moves: 0,
-                frames: 0,
-                physics_ns: 0,
-                paint_ns: 0,
-                bg_ns: 0,
-                canvas_ns: 0,
-                chrome_ns: 0,
-                present_ns: 0,
-                last_frame: None,
-                gaps_ms: Vec::with_capacity(4096),
-            }),
+        frame_stats: (std::env::var_os("WOODNOTE_FRAME_LOG").is_some()
+            || data_dir.join("frame-log.on").exists())
+        .then(|| FrameStats {
+            moves: 0,
+            frames: 0,
+            physics_ns: 0,
+            paint_ns: 0,
+            bg_ns: 0,
+            canvas_ns: 0,
+            chrome_ns: 0,
+            present_ns: 0,
+            edges_ns: 0,
+            nodes_ns: 0,
+            soft_edges: 0,
+            straight_edges: 0,
+            detail_nodes: 0,
+            simple_nodes: 0,
+            physics_ticks: 0,
+            last_frame: None,
+            gaps_ms: Vec::with_capacity(4096),
+        }),
         update_service: None,
         update_status: "尚未检查更新".into(),
         ready_update: None,
@@ -1178,9 +1192,18 @@ impl WinApp {
             stats.canvas_ns = 0;
             stats.chrome_ns = 0;
             stats.present_ns = 0;
+            stats.edges_ns = 0;
+            stats.nodes_ns = 0;
+            stats.soft_edges = 0;
+            stats.straight_edges = 0;
+            stats.detail_nodes = 0;
+            stats.simple_nodes = 0;
+            stats.physics_ticks = 0;
             stats.last_frame = None;
             stats.gaps_ms.clear();
         }
+        self.core.layout_ns_total = 0;
+        self.core.layout_calls = 0;
     }
 
     pub fn ensure_timer(&mut self) {
@@ -1222,6 +1245,9 @@ impl WinApp {
         }
         if let Some(stats) = self.frame_stats.as_mut() {
             stats.physics_ns += physics_start.elapsed().as_nanos();
+            if changed {
+                stats.physics_ticks += 1;
+            }
         }
         if changed
             && (self.core.jelly.as_ref().is_some_and(|j| j.is_active())
@@ -1730,7 +1756,12 @@ impl WinApp {
         if self.core.settings.view == ViewMode::Canvas
             && self.core.settings.canvas_mode == CanvasMode::Life
             && self.core.settings.animation
+            && (self.core.camera.is_active()
+                || self.core.jelly.as_ref().is_some_and(|j| j.is_active()))
         {
+            if let Some(stats) = self.frame_stats.as_mut() {
+                stats.physics_ticks += 1;
+            }
             let camera_active = self.core.camera.is_active();
             if camera_active {
                 let _ = self.core.camera.step(dt);
@@ -1770,20 +1801,33 @@ impl Drop for WinApp {
             } else {
                 0.0
             };
-            eprintln!(
-                "[woodnote-frame] moves={} paints={} paint_avg_ms={:.2} bg_ms={:.1} canvas_ms={:.1} chrome_ms={:.1} present_ms={:.1} physics_ms={:.1} gap_p50_ms={:.2} gap_p95_ms={:.2} gap_max_ms={:.2}",
+            let report = format!(
+                "[woodnote-frame] moves={} paints={} ticks={} layouts={} layout_ms={:.1} paint_avg_ms={:.2} bg_ms={:.1} canvas_ms={:.1} edges_ms={:.1} nodes_ms={:.1} chrome_ms={:.1} present_ms={:.1} physics_ms={:.1} soft_edges={} straight_edges={} detail_nodes={} simple_nodes={} gap_p50_ms={:.2} gap_p95_ms={:.2} gap_max_ms={:.2}",
                 stats.moves,
                 stats.frames,
+                stats.physics_ticks,
+                self.core.layout_calls,
+                self.core.layout_ns_total as f64 / 1_000_000.0,
                 avg_paint,
                 stats.bg_ns as f64 / 1_000_000.0,
                 stats.canvas_ns as f64 / 1_000_000.0,
+                stats.edges_ns as f64 / 1_000_000.0,
+                stats.nodes_ns as f64 / 1_000_000.0,
                 stats.chrome_ns as f64 / 1_000_000.0,
                 stats.present_ns as f64 / 1_000_000.0,
                 stats.physics_ns as f64 / 1_000_000.0,
+                stats.soft_edges,
+                stats.straight_edges,
+                stats.detail_nodes,
+                stats.simple_nodes,
                 pct(0.50),
                 pct(0.95),
                 stats.gaps_ms.last().copied().unwrap_or(0.0)
             );
+            eprintln!("{report}");
+            if self.core.paths.dir.join("frame-log.on").exists() {
+                let _ = std::fs::write(self.core.paths.dir.join("frame-stats.log"), report);
+            }
         }
         if let Some(c) = &self.deep_cancel {
             c.store(true, Ordering::Relaxed);

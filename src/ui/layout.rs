@@ -817,6 +817,81 @@ mod tests {
     }
 
     #[test]
+    fn center_tidy_is_even_until_every_branch_is_open_then_uses_software_weights() {
+        use crate::settings::{CanvasDirection, CanvasPreset, CanvasStyle};
+        let tree = FolderTree::default_tree();
+        let mut c = Catalog::new();
+        for (folder, count) in [("cat01", 1usize), ("cat02", 8), ("cat03", 3), ("cat04", 5)] {
+            for i in 0..count {
+                c.insert_or_replace(item(
+                    &format!("{folder}-{i}"),
+                    &format!("{folder} App {i}"),
+                    folder,
+                ));
+            }
+        }
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        let preset = CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Tidy);
+        let all_collapsed: HashSet<String> = tree
+            .folders
+            .iter()
+            .filter(|f| f.id != crate::folders::ROOT)
+            .map(|f| f.id.clone())
+            .collect();
+        let top_gaps = |collapsed: &HashSet<String>| -> Vec<f32> {
+            let l = compute_layout_with_options(
+                &c,
+                &tree,
+                &v,
+                collapsed,
+                preset,
+                &NodeSizes::default(),
+            );
+            let root = l.node("").unwrap();
+            let rc = root.center();
+            let mut angles: Vec<f32> = l
+                .nodes
+                .iter()
+                .filter(|n| n.parent.as_deref() == Some(""))
+                .map(|n| {
+                    let (cx, cy) = n.center();
+                    (cy - rc.1)
+                        .atan2(cx - rc.0)
+                        .rem_euclid(std::f32::consts::TAU)
+                })
+                .collect();
+            angles.sort_by(f32::total_cmp);
+            let mut gaps = Vec::new();
+            for i in 0..angles.len() {
+                let next = (i + 1) % angles.len();
+                let mut gap = angles[next] - angles[i];
+                if gap <= 0.0 {
+                    gap += std::f32::consts::TAU;
+                }
+                gaps.push(gap);
+            }
+            gaps
+        };
+        let closed = top_gaps(&all_collapsed);
+        let even = std::f32::consts::TAU / closed.len() as f32;
+        assert!(closed.iter().all(|g| (g - even).abs() < 0.001));
+        let mut partially_open = all_collapsed.clone();
+        partially_open.remove("cat02");
+        let partial = top_gaps(&partially_open);
+        assert!(
+            partial.iter().all(|g| (g - even).abs() < 0.001),
+            "opening just one branch must not distort the root polygon"
+        );
+        let opened = top_gaps(&HashSet::new());
+        let min = opened.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = opened.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max - min > 0.05,
+            "after opening everything, wider software groups must receive wider sectors"
+        );
+    }
+
+    #[test]
     fn custom_sizes_apply_in_auto_and_manual_layouts_without_changing_coordinates_file() {
         let (c, tree, v) = dense_flow_fixture();
         let mut sizes = NodeSizes::default();

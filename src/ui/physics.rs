@@ -49,6 +49,9 @@ pub struct EdgeSpring {
     pub to: String,
     pub points: Vec<Vec2>,
     pub vels: Vec<Vec2>,
+    /// Only edges whose endpoints or particles are still moving need integration and the
+    /// expensive live soft-chain path. Dragging one branch must not wake every other edge.
+    pub active: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -291,6 +294,7 @@ impl Jelly {
                     to: e.to.clone(),
                     points,
                     vels: vec![Vec2::default(); EDGE_PARTICLES],
+                    active: keep_motion,
                 });
             }
         }
@@ -309,6 +313,9 @@ impl Jelly {
             // motion has already settled. Wake the integrator so nodes actually travel to their
             // new targets instead of freezing at stale coordinates.
             self.active = true;
+            for e in &mut self.edges {
+                e.active = true;
+            }
         }
     }
 
@@ -334,6 +341,7 @@ impl Jelly {
                     }
                 }
                 e.vels.iter_mut().for_each(|v| *v = Vec2::default());
+                e.active = false;
             }
         }
         self.active = false;
@@ -382,6 +390,11 @@ impl Jelly {
             if let Some(node) = self.nodes.get_mut(key) {
                 node.pos = Vec2::new(base.x + dx, base.y + dy);
                 node.vel = Vec2::default();
+            }
+        }
+        for e in &mut self.edges {
+            if self.drag_group.iter().any(|k| k == &e.from || k == &e.to) {
+                e.active = true;
             }
         }
         self.active = true;
@@ -465,6 +478,9 @@ impl Jelly {
             n.vel.x += dx * factor;
             n.vel.y += dy * factor;
         }
+        for e in &mut self.edges {
+            e.active = true;
+        }
         self.active = true;
     }
 
@@ -546,6 +562,9 @@ impl Jelly {
             // boundary anchors. This is what turns a dragged card into a soft, lagging tether.
             let nodes = &self.nodes;
             for e in self.edges.iter_mut() {
+                if !e.active {
+                    continue;
+                }
                 let Some(a) = nodes.get(&e.from) else {
                     continue;
                 };
@@ -567,8 +586,43 @@ impl Jelly {
                 }
             }
         }
+        // Retire settled edges individually. The graph can stay active for a moving branch
+        // while hundreds of unrelated edges sit at their exact rest positions.
+        let nodes = &self.nodes;
+        for e in self.edges.iter_mut() {
+            if !e.active {
+                continue;
+            }
+            let (Some(a), Some(b)) = (nodes.get(&e.from), nodes.get(&e.to)) else {
+                e.active = false;
+                continue;
+            };
+            let (from, to) =
+                rect_edge_anchors((a.pos.x, a.pos.y, a.w, a.h), (b.pos.x, b.pos.y, b.w, b.h));
+            let (c1, c2) = edge_controls(from, to);
+            let mut moving = false;
+            for (k, p) in e.points.iter().enumerate() {
+                let t = (k + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
+                let base = cubic(from, c1, c2, to, t);
+                let v = e.vels[k];
+                if (base.x - p.x).abs() > 0.08
+                    || (base.y - p.y).abs() > 0.08
+                    || v.x.abs() > 0.25
+                    || v.y.abs() > 0.25
+                {
+                    moving = true;
+                    break;
+                }
+            }
+            if !moving {
+                e.active = false;
+            }
+        }
         if self.still() {
             self.active = false;
+            for e in &mut self.edges {
+                e.active = false;
+            }
         }
     }
 
@@ -583,7 +637,14 @@ impl Jelly {
             node.spawn_delay = 0.0;
             node.sprouting = true;
         }
+        for e in &mut self.edges {
+            e.active = true;
+        }
         self.active = true;
+    }
+
+    pub fn edge_active(&self, index: usize) -> bool {
+        self.edges.get(index).is_some_and(|e| e.active)
     }
 }
 
@@ -834,6 +895,48 @@ mod tests {
         let end = j.node_pos("a").unwrap();
         assert!((end.x - target.x).abs() < 0.1 && (end.y - target.y).abs() < 0.1);
         assert!(!j.is_active());
+    }
+
+    #[test]
+    fn dragging_one_card_only_wakes_its_edges_and_they_retire_at_rest() {
+        let layout = folder_layout_with_apps(true);
+        let mut j = Jelly::new(&layout);
+        assert!(j.edges.iter().all(|e| !e.active));
+        let app = layout.node("a").unwrap();
+        j.begin_drag(
+            "a",
+            Vec2::new(app.x + 80.0, app.y + 40.0),
+            Vec2::new(10.0, 10.0),
+        );
+        let awake: Vec<usize> = j
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.active)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            awake.len(),
+            1,
+            "only the dragged leaf's incident edge moves"
+        );
+        assert!(j.edges[awake[0]].from == "cat02" && j.edges[awake[0]].to == "a");
+        j.end_drag();
+        for _ in 0..500 {
+            j.step(1.0 / 60.0);
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(!j.is_active());
+        assert!(j.edges.iter().all(|e| !e.active));
+        j.apply_pan_inertia(Vec2::new(24.0, 0.0), 1.0);
+        assert!(
+            j.edges.iter().all(|e| e.active),
+            "pan inertia moves every node"
+        );
+        j.snap(&layout);
+        assert!(j.edges.iter().all(|e| !e.active));
     }
 
     #[test]

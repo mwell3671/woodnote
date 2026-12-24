@@ -20,6 +20,19 @@ const BAR_Y: f32 = 12.0;
 const BAR_H: f32 = 52.0;
 const CONTENT_TOP: f32 = 72.0;
 const STATUS_H: f32 = 32.0;
+/// Cap how many moving edges use the particle + Chaikin soft path in one frame. Dense
+/// expand-all animations can move every edge at once; plain current-endpoint Béziers keep them
+/// attached without spending milliseconds smoothing hundreds of invisible sub-pixel wiggles.
+const MAX_SOFT_EDGES: u64 = 48;
+const SIMPLE_CARD_W: f32 = 64.0;
+const SIMPLE_CARD_H: f32 = 10.0;
+const DENSE_EDGE_ZOOM: f32 = 0.32;
+
+fn is_simple_card(kind: LayoutKind, screen_w: f32, screen_h: f32, emphasized: bool) -> bool {
+    kind != LayoutKind::Root
+        && (screen_w < SIMPLE_CARD_W || screen_h < SIMPLE_CARD_H)
+        && !emphasized
+}
 const OUTLINE_ROW_FOLDER: f32 = 42.0;
 const OUTLINE_ROW_APP: f32 = 34.0;
 const OUTLINE_INDENT: f32 = 24.0;
@@ -1183,6 +1196,16 @@ impl WinApp {
         let view_top = self.canvas_view_top();
         let view_bottom = h - STATUS_H;
         let paint_order = self.visual_order();
+        let mut soft_count = 0u64;
+        let mut straight_count = 0u64;
+        let edge_lod = z < DENSE_EDGE_ZOOM;
+        let has_active_drag = self.drag.as_ref().is_some_and(|d| {
+            d.domain == DragDomain::Canvas
+                && d.active
+                && self.core.settings.canvas_mode == CanvasMode::Life
+        });
+        let mut straight_batches: [Vec<[f32; 4]>; 16] = std::array::from_fn(|_| Vec::new());
+        let edges_start = Instant::now();
         let g = &mut self.gdip;
 
         // Edit mode shows a quiet 24px placement grid; life mode keeps the paper clean.
@@ -1287,7 +1310,11 @@ impl WinApp {
             } else {
                 (if e.depth <= 1 { 190 } else { 90 }, false)
             };
-            let use_jelly_curve = jelly_active && (dragging.is_none() || related);
+            let soft_limit = if edge_lod { 12 } else { MAX_SOFT_EDGES };
+            let use_jelly_curve = jelly_active
+                && (dragging.is_none() || related)
+                && soft_count < soft_limit
+                && jelly_ref.is_some_and(|j| j.edge_active(i));
             if use_jelly_curve {
                 if let Some(j) = jelly_ref {
                     j.edge_points_into(i, &mut world_pts);
@@ -1302,18 +1329,105 @@ impl WinApp {
                             col.argb(alpha),
                             if glow { width + 0.35 } else { width },
                         );
+                        soft_count += 1;
                         continue;
                     }
                 }
             }
             let p = corners;
+            if edge_lod {
+                let group = usize::from(e.depth > 1);
+                straight_batches[idx * 2 + group].push([p[0].0, p[0].1, p[3].0, p[3].1]);
+                straight_count += 1;
+                continue;
+            }
             if glow {
                 g.draw_bezier(p[0], p[1], p[2], p[3], col.argb(26), width + 3.0);
             }
             g.draw_bezier(p[0], p[1], p[2], p[3], col.argb(alpha), width);
+            straight_count += 1;
         }
+        if edge_lod {
+            let dragging_now = has_active_drag;
+            for idx in 0..8 {
+                for group in 0..2 {
+                    let batch = &straight_batches[idx * 2 + group];
+                    if batch.is_empty() {
+                        continue;
+                    }
+                    let alpha = if dragging_now {
+                        58
+                    } else if group == 0 {
+                        190
+                    } else {
+                        90
+                    };
+                    let base_w = if group == 0 { 1.8 } else { 1.05 };
+                    let width = (base_w * z.clamp(0.75, 1.25)).clamp(0.85, 2.6);
+                    g.draw_line_segments(batch, WARM.branch(idx).argb(alpha), width);
+                }
+            }
+        }
+        let edges_elapsed = edges_start.elapsed().as_nanos();
 
         // Nodes. Paint selected / hovered nodes last so a hand-placed node can never be hidden beneath a sibling.
+        let nodes_start = Instant::now();
+        let mut detail_count = 0u64;
+        let mut simple_count = 0u64;
+        // Dense overviews: collect the miniature cards by branch colour and fill each group
+        // with one GDI+ call. Root, selection, hover and drag targets still take the full path
+        // below and are therefore painted on top.
+        let mut simple_batches: [Vec<[f32; 4]>; 8] = std::array::from_fn(|_| Vec::new());
+        for &ni in &paint_order {
+            let n = &self.core.layout.nodes[ni];
+            let (wx, wy) = if let Some(j) = self.core.jelly.as_ref() {
+                let Some(p) = j.node_pos(&n.key) else {
+                    continue;
+                };
+                (p.x, p.y)
+            } else {
+                (n.x, n.y)
+            };
+            let sx = wx * z + camx;
+            let sy = wy * z + camy;
+            let sw = n.w * z;
+            let sh = n.h * z;
+            if sx + sw < -40.0
+                || sx > w + 40.0
+                || sy + sh < view_top - 30.0
+                || sy > view_bottom + 30.0
+            {
+                continue;
+            }
+            let editing_this = editing_folder.as_deref() == Some(n.key.as_str());
+            let hovered = !editing_this && self.hover_key.as_deref() == Some(n.key.as_str());
+            let selected = self.selected.as_deref() == Some(n.key.as_str());
+            let target_here = self
+                .drag
+                .as_ref()
+                .and_then(|d| d.target.as_deref())
+                .map(|t| t == n.key.as_str())
+                .unwrap_or(false);
+            if is_simple_card(
+                n.kind,
+                sw,
+                sh,
+                selected || hovered || target_here || editing_this,
+            ) {
+                simple_count += 1;
+                let pad = 4.0;
+                self.node_screen.insert(
+                    n.key.clone(),
+                    (sx - pad, sy - pad, sw + pad * 2.0, sh + pad * 2.0),
+                );
+                simple_batches[n.color_idx.min(7)].push([sx, sy, sw, sh]);
+            }
+        }
+        for (idx, batch) in simple_batches.iter().enumerate() {
+            if !batch.is_empty() {
+                g.draw_filled_rects(batch, WARM.branch(idx).darken(0.16).argb(230));
+            }
+        }
         for ni in paint_order {
             let n = &self.core.layout.nodes[ni];
             let (wx, wy) = if let Some(j) = self.core.jelly.as_ref() {
@@ -1350,6 +1464,17 @@ impl WinApp {
                 .map(|t| t == n.key.as_str())
                 .unwrap_or(false);
             let target_valid = self.drag.as_ref().map(|d| d.target_valid).unwrap_or(true);
+            // Already painted in the batched miniature-card pass above. Root, selection, hover,
+            // drag targets and in-place editors take the detailed path and stay on top.
+            if is_simple_card(
+                n.kind,
+                sw,
+                sh,
+                selected || hovered || target_here || editing_this,
+            ) {
+                continue;
+            }
+            detail_count += 1;
             match n.kind {
                 LayoutKind::Root => {
                     let r = (20.0 * z).clamp(9.0, 34.0);
@@ -1815,6 +1940,7 @@ impl WinApp {
             }
         }
 
+        let nodes_elapsed = nodes_start.elapsed().as_nanos();
         if self.core.view.total == 0 && self.core.view.query_active {
             let cy = (view_top + view_bottom) * 0.5 - 20.0;
             g.draw_text_aligned(
@@ -1841,6 +1967,14 @@ impl WinApp {
                 false,
                 1,
             );
+        }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.edges_ns += edges_elapsed;
+            stats.nodes_ns += nodes_elapsed;
+            stats.soft_edges += soft_count;
+            stats.straight_edges += straight_count;
+            stats.detail_nodes += detail_count;
+            stats.simple_nodes += simple_count;
         }
     }
 
@@ -3566,5 +3700,24 @@ impl WinApp {
         } else {
             LRESULT(self.editor_brush.0 as isize)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_overview_only_simplifies_small_or_unreadably_thin_cards() {
+        // Roughly the original 1240x760 overview zoom: keep the full themed card.
+        assert!(!is_simple_card(LayoutKind::App, 85.0, 14.0, false));
+        assert!(!is_simple_card(LayoutKind::Folder, 86.0, 20.0, false));
+        // Dense full expansion: cards become colour markers instead of shadows/text.
+        assert!(is_simple_card(LayoutKind::App, 45.0, 7.0, false));
+        assert!(is_simple_card(LayoutKind::App, 60.0, 20.0, false));
+        assert!(is_simple_card(LayoutKind::Folder, 70.0, 8.0, false));
+        // The root and the card the user is inspecting always keep full detail.
+        assert!(!is_simple_card(LayoutKind::Root, 6.0, 2.0, false));
+        assert!(!is_simple_card(LayoutKind::App, 20.0, 4.0, true));
     }
 }
