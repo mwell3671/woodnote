@@ -11,7 +11,7 @@
 - 已有条目保留原分类、备注和固定状态，用户自己放过的位置不会被刷新改走。升级后第一次打开旧台账会整理一次当时还没动过的「待分类」；有备注、固定过或已经亲手放过的都不会动。之后手动放到任何位置（包括拖回「待分类」）都会记成你的位置，刷新甚至设置文件丢了也不会被自动整理反推。刷新状态会显示本次自动归类了多少项。
 - 规则宁缺毋滥：厂商目录加发布者不够单独定性，只有微软系统目录或微软商店来源才允许归为「系统自带」；普通第三方程序叫 `Camera.exe` 不会被当成系统相机。
 - `catalog.tsv` 追加一列 `folder_locked`，上一版 13 列台账可直接读入并在下次保存时升为 14 列；`settings.tsv` 增加 `auto_classify_rev` 记录旧条目整理是否已做。分类规则、合并入口、手工位置锁定和旧条目迁移都有回归测试。
-- **隔离实测**：新构建首次标准刷新看到 196 项、自动归类 91 项，真实的 Word/Excel/PowerPoint、MATLAB/PyCharm/Visual Studio、Adobe Photoshop/Lightroom、SketchUp 等落到对应分类，真实的「设置」也归入系统自带；合成测试中 Photoshop→设计、PotPlayer→影音、Bitwarden→安全维护，未知程序和第三方 `Camera.exe` 留待分类。界面里把 Photoshop 手动拖到办公后按 F5，新加入的 Bitwarden 自动归类，Photoshop 仍是办公且被锁为手工位置。旧 13 列合成台账升级只整理了空备注的待分类项，固定项、有备注项、手工位置、休眠项备注和深挖候选都保留，生成 `.bak`。全盘深挖中显示进度；取消后条目数不变、候选未写入；完整跑完 191 个候选只在隔离台账的「待确认」里，界面里把 StorageTool 拖到根节点认领后成为 `normal`、`pinned=1`、`folder_locked=1`，再按 F5 仍保留。117 项自动测试、严格 Clippy、格式检查与 release 构建通过。
+- **隔离实测**：最终构建在无夹具的隔离空台账上首次标准刷新看到 193 项、自动归类 87 项，真实的 Word/Excel/PowerPoint、MATLAB/PyCharm/Visual Studio、Adobe Photoshop/Lightroom、SketchUp、Unity Hub 等落到对应分类，真实的「设置」也归入系统自带；合成测试中 Photoshop→设计、PotPlayer→影音、Bitwarden→安全维护，未知程序和第三方 `Camera.exe` 留待分类。界面里把 Photoshop 手动拖到办公后按 F5，新加入的 Bitwarden 自动归类，Photoshop 仍是办公且被锁为手工位置。旧 13 列合成台账升级只整理了空备注的待分类项，固定项、有备注项、手工位置、休眠项备注和深挖候选都保留，生成 `.bak`。全盘深挖中显示进度；取消后条目数不变、候选未写入；完整跑完 191 个候选只在隔离台账的「待确认」里，界面里把 StorageTool 拖到根节点认领后成为 `normal`、`pinned=1`、`folder_locked=1`，再按 F5 仍保留。117 项自动测试、严格 Clippy、格式检查与 release 构建通过。
 - **真实自动更新通过**：隔离放入公开的 preview.8，独立 `LOCALAPPDATA`、独立数据目录，不手动下载。启动约 12.6 秒后它自己找到并下载 `woodnote-0.3.0-preview.1.exe`（1,317,888 字节，哈希与发布包一致），弹出签名校验通过的重启询问；点“是”后旧进程退出，更新助手替换并重启为 `0.3.0-preview.1`，新 exe 哈希等于 GitHub/Gitee 公开裸包，哨兵文件仍在；preview.8 写的旧 13 列台账也在首次启动时读入、升为 14 列并保留 `.bak`。
 
 ## v0.2.0-preview.8 — 2026-12-24
