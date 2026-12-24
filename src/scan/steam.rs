@@ -149,6 +149,43 @@ pub fn library_paths(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+pub fn appid_from_launch_target(target: &str) -> Option<&str> {
+    let id = target.trim().strip_prefix("steam://rungameid/")?;
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+        Some(id)
+    } else {
+        None
+    }
+}
+
+pub fn install_dir_in_libraries(libs: &[PathBuf], appid: &str) -> Option<PathBuf> {
+    if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    for lib in libs {
+        let manifest = lib
+            .join("steamapps")
+            .join(format!("appmanifest_{appid}.acf"));
+        let Ok(bytes) = fs::read(manifest) else {
+            continue;
+        };
+        let map = parse_manifest(&String::from_utf8_lossy(&bytes));
+        let Some(installdir) = map.get("installdir").filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let dir = lib.join("steamapps").join("common").join(installdir.trim());
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+pub fn current_install_dir(appid: &str) -> Option<PathBuf> {
+    let root = find_steam_root()?;
+    install_dir_in_libraries(&library_paths(&root), appid)
+}
+
 pub fn scan_steam() -> Result<Vec<AppItem>, String> {
     let Some(root) = find_steam_root() else {
         return Ok(Vec::new());
@@ -271,5 +308,43 @@ mod tests {
             map.get("installdir").unwrap(),
             "Counter-Strike Global Offensive"
         );
+        assert_eq!(
+            appid_from_launch_target("steam://rungameid/730"),
+            Some("730")
+        );
+        assert_eq!(appid_from_launch_target("steam://open/library"), None);
+    }
+
+    #[test]
+    fn install_dir_is_resolved_from_manifest_and_verified_on_disk() {
+        let lib = std::env::temp_dir().join(format!(
+            "woodnote_steam_dir_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let apps = lib.join("steamapps");
+        let game = apps.join("common").join("Demo Game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(
+            apps.join("appmanifest_424242.acf"),
+            "\"AppState\"\n{\n \"appid\" \"424242\"\n \"installdir\" \"Demo Game\"\n}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            install_dir_in_libraries(std::slice::from_ref(&lib), "424242"),
+            Some(game.clone())
+        );
+        assert_eq!(
+            install_dir_in_libraries(std::slice::from_ref(&lib), "111111"),
+            None
+        );
+        assert_eq!(
+            install_dir_in_libraries(std::slice::from_ref(&lib), "424242x"),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&lib);
     }
 }

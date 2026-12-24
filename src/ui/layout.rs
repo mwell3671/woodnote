@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::catalog::Catalog;
 use crate::folders::FolderTree;
+use crate::layout::NodeSizes;
+use crate::settings::CanvasPreset;
 use crate::view::ViewData;
 
 pub const ROOT_W: f32 = 184.0;
@@ -197,7 +199,25 @@ pub fn compute_layout_with_collapsed(
     view: &ViewData,
     collapsed: &HashSet<String>,
 ) -> Layout {
-    super::fan::compute_fan_layout(catalog, tree, view, collapsed)
+    compute_layout_with_options(
+        catalog,
+        tree,
+        view,
+        collapsed,
+        CanvasPreset::default(),
+        &NodeSizes::default(),
+    )
+}
+
+pub fn compute_layout_with_options(
+    catalog: &Catalog,
+    tree: &FolderTree,
+    view: &ViewData,
+    collapsed: &HashSet<String>,
+    preset: CanvasPreset,
+    sizes: &NodeSizes,
+) -> Layout {
+    super::fan::compute_fan_layout(catalog, tree, view, collapsed, preset, sizes)
 }
 
 /// Compute a manual layout from persisted absolute coordinates; missing nodes are skipped.
@@ -207,17 +227,27 @@ pub fn manual_layout_nodes(
     view: &ViewData,
     coords: &HashMap<String, (f32, f32)>,
 ) -> Layout {
-    manual_layout_nodes_with_collapsed(catalog, tree, view, coords, &collapsed_from_tree(tree))
+    manual_layout_nodes_with_options(
+        catalog,
+        tree,
+        view,
+        coords,
+        &collapsed_from_tree(tree),
+        CanvasPreset::default(),
+        &NodeSizes::default(),
+    )
 }
 
-pub fn manual_layout_nodes_with_collapsed(
+pub fn manual_layout_nodes_with_options(
     catalog: &Catalog,
     tree: &FolderTree,
     view: &ViewData,
     coords: &HashMap<String, (f32, f32)>,
     collapsed: &HashSet<String>,
+    preset: CanvasPreset,
+    sizes: &NodeSizes,
 ) -> Layout {
-    let auto = compute_layout_with_collapsed(catalog, tree, view, collapsed);
+    let auto = compute_layout_with_options(catalog, tree, view, collapsed, preset, sizes);
     let mut out = Layout::default();
     for n in &auto.nodes {
         let (x, y) = coords.get(&n.key).copied().unwrap_or((n.x, n.y));
@@ -568,6 +598,263 @@ mod tests {
         assert!(
             elapsed.as_secs_f32() < 3.0,
             "layout took too long: {elapsed:?}"
+        );
+    }
+
+    fn dense_flow_fixture() -> (Catalog, FolderTree, ViewData) {
+        let mut tree = FolderTree::default_tree();
+        let nested = tree.create("cat02", "子目录").unwrap();
+        // A visible empty folder must still occupy a card, but it is not software and must not
+        // enlarge its parent branch's centre-tidy sector.
+        tree.create("cat02", "空子目录").unwrap();
+        let mut c = Catalog::new();
+        for i in 0..24 {
+            let folder = if i % 4 == 0 { nested.as_str() } else { "cat02" };
+            c.insert_or_replace(item(
+                &format!("dev{i:02}"),
+                &format!("Dev Tool {i:02}"),
+                folder,
+            ));
+        }
+        for i in 0..24 {
+            c.insert_or_replace(item(
+                &format!("sys{i:02}"),
+                &format!("System Utility {i:02}"),
+                "cat09",
+            ));
+        }
+        for i in 0..4 {
+            c.insert_or_replace(item(&format!("img{i}"), &format!("Image {i}"), "cat03"));
+        }
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        (c, tree, v)
+    }
+
+    #[test]
+    fn six_canvas_presets_are_deterministic_overlap_free_and_point_the_right_way() {
+        use crate::settings::{CanvasDirection as D, CanvasStyle as S};
+        let (c, tree, v) = dense_flow_fixture();
+        let mut layouts = Vec::new();
+        for preset in CanvasPreset::all() {
+            let l = compute_layout_with_options(
+                &c,
+                &tree,
+                &v,
+                &HashSet::new(),
+                preset,
+                &NodeSizes::default(),
+            );
+            let again = compute_layout_with_options(
+                &c,
+                &tree,
+                &v,
+                &HashSet::new(),
+                preset,
+                &NodeSizes::default(),
+            );
+            assert_eq!(l.nodes, again.nodes);
+            assert_eq!(l.edges, again.edges);
+            for i in 0..l.nodes.len() {
+                for j in (i + 1)..l.nodes.len() {
+                    assert!(
+                        !overlaps(&l.nodes[i], &l.nodes[j]),
+                        "{preset:?} overlap {:?} {:?} and {:?} {:?}",
+                        l.nodes[i].key,
+                        l.nodes[i].rect(),
+                        l.nodes[j].key,
+                        l.nodes[j].rect()
+                    );
+                }
+            }
+            let root = l.node("").unwrap();
+            let rc = root.center();
+            for e in &l.edges {
+                let p = l.node(&e.from).unwrap();
+                let ch = l.node(&e.to).unwrap();
+                let pc = p.center();
+                let cc = ch.center();
+                assert_eq!(p.depth + 1, ch.depth);
+                if preset.style == S::Repel && preset.direction == D::Right {
+                    assert!(cc.0 > pc.0, "right edge {} -> {}", e.from, e.to);
+                }
+                if preset.direction == D::Left && preset.style == S::Repel {
+                    assert!(cc.0 < pc.0, "left edge {} -> {}", e.from, e.to);
+                }
+            }
+            if preset.direction == D::Center {
+                let tops: Vec<&LayoutNode> = l
+                    .nodes
+                    .iter()
+                    .filter(|n| n.parent.as_deref() == Some(""))
+                    .collect();
+                assert!(tops.iter().any(|n| n.center().0 < rc.0 - 100.0));
+                assert!(tops.iter().any(|n| n.center().0 > rc.0 + 100.0));
+                assert!(tops.iter().any(|n| n.center().1 < rc.1 - 100.0));
+                assert!(tops.iter().any(|n| n.center().1 > rc.1 + 100.0));
+            }
+            if preset.style == S::Tidy && preset.direction != D::Center {
+                let mut xs: HashMap<usize, f32> = HashMap::new();
+                for n in &l.nodes {
+                    let aligned_edge = if preset.direction == D::Right {
+                        n.x
+                    } else {
+                        n.x + n.w
+                    };
+                    if let Some(&x) = xs.get(&n.depth) {
+                        assert!(
+                            (aligned_edge - x).abs() < 0.001,
+                            "depth {} not column aligned",
+                            n.depth
+                        );
+                    } else {
+                        xs.insert(n.depth, aligned_edge);
+                    }
+                }
+                for n in l.nodes.iter().skip(1) {
+                    if preset.direction == D::Right {
+                        assert!(n.center().0 > rc.0, "right tidy must stay right");
+                    } else {
+                        assert!(n.center().0 < rc.0, "left tidy must stay left");
+                    }
+                }
+            }
+            if preset.style == S::Tidy && preset.direction == D::Center {
+                let mut radii: HashMap<usize, f32> = HashMap::new();
+                for n in l.nodes.iter().skip(1) {
+                    let r = (n.center().0 - rc.0).hypot(n.center().1 - rc.1);
+                    if let Some(&old) = radii.get(&n.depth) {
+                        assert!((old - r).abs() < 0.01, "depth {} ring mismatch", n.depth);
+                    } else {
+                        radii.insert(n.depth, r);
+                    }
+                }
+            }
+            layouts.push((preset, l));
+        }
+        for style in [S::Tidy, S::Repel] {
+            let right = &layouts
+                .iter()
+                .find(|(p, _)| *p == CanvasPreset::new(D::Right, style))
+                .unwrap()
+                .1;
+            let left = &layouts
+                .iter()
+                .find(|(p, _)| *p == CanvasPreset::new(D::Left, style))
+                .unwrap()
+                .1;
+            for (a, b) in right.nodes.iter().zip(left.nodes.iter()) {
+                let rc = ROOT_W * 0.5;
+                let ca = a.x + a.w * 0.5 - rc;
+                let cb = b.x + b.w * 0.5 - rc;
+                assert!((ca + cb).abs() < 0.01, "{style:?} left layout is a mirror");
+                assert_eq!(a.y, b.y);
+            }
+        }
+    }
+
+    #[test]
+    fn center_tidy_ring_sectors_are_proportional_to_visible_branch_size() {
+        use crate::settings::{CanvasDirection, CanvasPreset, CanvasStyle};
+        let (c, tree, v) = dense_flow_fixture();
+        let l = compute_layout_with_options(
+            &c,
+            &tree,
+            &v,
+            &HashSet::new(),
+            CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Tidy),
+            &NodeSizes::default(),
+        );
+        fn apps(l: &Layout, key: &str) -> usize {
+            l.nodes
+                .iter()
+                .filter(|n| n.parent.as_deref() == Some(key))
+                .map(|n| {
+                    if n.kind == LayoutKind::App {
+                        1
+                    } else {
+                        apps(l, &n.key)
+                    }
+                })
+                .sum()
+        }
+        fn weight(l: &Layout, key: &str) -> usize {
+            // A branch with no software still needs a small slice so its folder stays visible;
+            // empty child folders do not add weight to an otherwise populated branch.
+            apps(l, key).max(1)
+        }
+        let root = l.node("").unwrap();
+        let rc = root.center();
+        let mut tops: Vec<(f32, usize)> = l
+            .nodes
+            .iter()
+            .filter(|n| n.parent.as_deref() == Some(""))
+            .map(|n| {
+                let (cx, cy) = n.center();
+                (
+                    (cy - rc.1)
+                        .atan2(cx - rc.0)
+                        .rem_euclid(std::f32::consts::TAU),
+                    weight(&l, &n.key),
+                )
+            })
+            .collect();
+        tops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: usize = tops.iter().map(|(_, w)| *w).sum();
+        assert!(tops.iter().map(|(_, w)| *w).collect::<HashSet<_>>().len() > 1);
+        for i in 0..tops.len() {
+            let next = (i + 1) % tops.len();
+            let mut gap = tops[next].0 - tops[i].0;
+            if gap <= 0.0 {
+                gap += std::f32::consts::TAU;
+            }
+            let expected_gap =
+                std::f32::consts::PI * (tops[i].1 + tops[next].1) as f32 / total as f32;
+            assert!(
+                (gap - expected_gap).abs() < 0.02,
+                "branch sector mismatch: got {gap}, expected {expected_gap}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_sizes_apply_in_auto_and_manual_layouts_without_changing_coordinates_file() {
+        let (c, tree, v) = dense_flow_fixture();
+        let mut sizes = NodeSizes::default();
+        sizes.set("sys00", 420.0, 96.0);
+        sizes.set("cat09", 360.0, 110.0);
+        let collapsed = HashSet::new();
+        for flow in CanvasPreset::all() {
+            let l = compute_layout_with_options(&c, &tree, &v, &collapsed, flow, &sizes);
+            assert_eq!(l.node("sys00").unwrap().rect().2, 420.0);
+            assert_eq!(l.node("sys00").unwrap().rect().3, 96.0);
+            assert_eq!(l.node("cat09").unwrap().rect().2, 360.0);
+            for i in 0..l.nodes.len() {
+                for j in (i + 1)..l.nodes.len() {
+                    assert!(
+                        !overlaps(&l.nodes[i], &l.nodes[j]),
+                        "{flow:?} sized overlap"
+                    );
+                }
+            }
+        }
+        let mut coords = HashMap::new();
+        coords.insert("sys00".to_string(), (12.0, 34.0));
+        let m = manual_layout_nodes_with_options(
+            &c,
+            &tree,
+            &v,
+            &coords,
+            &collapsed,
+            CanvasPreset::default(),
+            &sizes,
+        );
+        assert_eq!(
+            (m.node("sys00").unwrap().x, m.node("sys00").unwrap().y),
+            (12.0, 34.0)
+        );
+        assert_eq!(
+            (m.node("sys00").unwrap().w, m.node("sys00").unwrap().h),
+            (420.0, 96.0)
         );
     }
 }

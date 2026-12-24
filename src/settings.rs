@@ -16,10 +16,135 @@ pub enum CanvasMode {
     Edit,
 }
 
+pub fn is_managed_canvas_background(name: &str) -> bool {
+    if !name.starts_with("canvas_background_") || name.contains(['/', '\\', ':']) {
+        return false;
+    }
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff")
+    )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CanvasDirection {
+    Center,
+    Left,
+    #[default]
+    Right,
+}
+
+impl CanvasDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Center => "center",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "center" => Self::Center,
+            "left" => Self::Left,
+            _ => Self::Right,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Center => "中心发散",
+            Self::Left => "向左发散",
+            Self::Right => "向右发散",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CanvasStyle {
+    Tidy,
+    #[default]
+    Repel,
+}
+
+impl CanvasStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tidy => "tidy",
+            Self::Repel => "repel",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "tidy" => Self::Tidy,
+            _ => Self::Repel,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tidy => "整齐排列",
+            Self::Repel => "互斥排列",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CanvasPreset {
+    pub direction: CanvasDirection,
+    pub style: CanvasStyle,
+}
+
+impl CanvasPreset {
+    pub const fn new(direction: CanvasDirection, style: CanvasStyle) -> Self {
+        Self { direction, style }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match (self.direction, self.style) {
+            (CanvasDirection::Center, CanvasStyle::Tidy) => "center-tidy",
+            (CanvasDirection::Center, CanvasStyle::Repel) => "center-repel",
+            (CanvasDirection::Left, CanvasStyle::Tidy) => "left-tidy",
+            (CanvasDirection::Left, CanvasStyle::Repel) => "left-repel",
+            (CanvasDirection::Right, CanvasStyle::Tidy) => "right-tidy",
+            (CanvasDirection::Right, CanvasStyle::Repel) => "right-repel",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "center-tidy" => Self::new(CanvasDirection::Center, CanvasStyle::Tidy),
+            "center" | "center-repel" => Self::new(CanvasDirection::Center, CanvasStyle::Repel),
+            "left-tidy" => Self::new(CanvasDirection::Left, CanvasStyle::Tidy),
+            "left" | "left-repel" => Self::new(CanvasDirection::Left, CanvasStyle::Repel),
+            "right-tidy" | "tidy" => Self::new(CanvasDirection::Right, CanvasStyle::Tidy),
+            _ => Self::default(),
+        }
+    }
+
+    pub fn all() -> [Self; 6] {
+        [
+            Self::new(CanvasDirection::Left, CanvasStyle::Tidy),
+            Self::new(CanvasDirection::Left, CanvasStyle::Repel),
+            Self::new(CanvasDirection::Center, CanvasStyle::Tidy),
+            Self::new(CanvasDirection::Center, CanvasStyle::Repel),
+            Self::new(CanvasDirection::Right, CanvasStyle::Tidy),
+            Self::new(CanvasDirection::Right, CanvasStyle::Repel),
+        ]
+    }
+
+    pub fn name(self) -> String {
+        format!("{} · {}", self.direction.label(), self.style.label())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub view: ViewMode,
     pub canvas_mode: CanvasMode,
+    pub canvas_preset: CanvasPreset,
     pub animation: bool,
     pub show_system: bool,
     pub show_hidden: bool,
@@ -33,19 +158,25 @@ pub struct Settings {
     pub zoom: f32,
     pub outline_scroll: i32,
     pub theme: String,
-    pub manual_layout: bool,
+    /// File name inside the data directory, never an absolute path or URL.
+    pub canvas_background: String,
+    /// When true, follow the current Windows desktop wallpaper (live during slideshows).
+    pub canvas_wallpaper: bool,
+    /// Background self-update checks on launch and periodically while running.
+    pub auto_update: bool,
     /// Revision of the automatic canvas layout. Older saved cameras are refitted once when the
     /// geometry changes (for example the radial fan replacing the single-column tree).
     pub canvas_layout_rev: u32,
 }
 
-pub const CANVAS_LAYOUT_REV: u32 = 2;
+pub const CANVAS_LAYOUT_REV: u32 = 3;
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             view: ViewMode::Outline,
             canvas_mode: CanvasMode::Life,
+            canvas_preset: CanvasPreset::default(),
             animation: true,
             show_system: false,
             show_hidden: false,
@@ -59,7 +190,9 @@ impl Default for Settings {
             zoom: 1.0,
             outline_scroll: 0,
             theme: "warm".into(),
-            manual_layout: false,
+            canvas_background: String::new(),
+            canvas_wallpaper: false,
+            auto_update: true,
             canvas_layout_rev: 0,
         }
     }
@@ -86,6 +219,14 @@ impl Settings {
                 }
                 .to_string(),
             ),
+            (
+                "canvas_direction",
+                self.canvas_preset.direction.as_str().to_string(),
+            ),
+            (
+                "canvas_style",
+                self.canvas_preset.style.as_str().to_string(),
+            ),
             ("animation", bool_s(self.animation)),
             ("show_system", bool_s(self.show_system)),
             ("show_hidden", bool_s(self.show_hidden)),
@@ -99,7 +240,9 @@ impl Settings {
             ("zoom", format!("{:.3}", self.zoom)),
             ("outline_scroll", self.outline_scroll.to_string()),
             ("theme", self.theme.clone()),
-            ("manual_layout", bool_s(self.manual_layout)),
+            ("canvas_background", self.canvas_background.clone()),
+            ("canvas_wallpaper", bool_s(self.canvas_wallpaper)),
+            ("auto_update", bool_s(self.auto_update)),
             ("canvas_layout_rev", self.canvas_layout_rev.to_string()),
         ];
         let mut rows = vec![HEADER.iter().map(|s| s.to_string()).collect::<Vec<_>>()];
@@ -138,6 +281,12 @@ impl Settings {
                         CanvasMode::Life
                     }
                 }
+                "canvas_direction" => {
+                    s.canvas_preset.direction = CanvasDirection::parse(v);
+                }
+                "canvas_style" => s.canvas_preset.style = CanvasStyle::parse(v),
+                // Legacy flat modes stay readable so an upgrade keeps the closest arrangement.
+                "canvas_flow" => s.canvas_preset = CanvasPreset::parse(v),
                 "animation" => s.animation = v != "0",
                 "show_system" => s.show_system = v == "1",
                 "show_hidden" => s.show_hidden = v == "1",
@@ -148,10 +297,16 @@ impl Settings {
                 "maximized" => s.maximized = v == "1",
                 "camera_x" => s.camera_x = v.parse().unwrap_or(64.0),
                 "camera_y" => s.camera_y = v.parse().unwrap_or(-1.0),
-                "zoom" => s.zoom = v.parse::<f32>().unwrap_or(1.0).clamp(0.2, 2.0),
+                "zoom" => s.zoom = v.parse::<f32>().unwrap_or(1.0).clamp(0.02, 2.0),
                 "outline_scroll" => s.outline_scroll = v.parse().unwrap_or(0).max(0),
                 "theme" => s.theme = v.to_string(),
-                "manual_layout" => s.manual_layout = v == "1",
+                "canvas_background" => {
+                    if is_managed_canvas_background(v) {
+                        s.canvas_background = v.to_string();
+                    }
+                }
+                "canvas_wallpaper" => s.canvas_wallpaper = v == "1",
+                "auto_update" => s.auto_update = v != "0",
                 "canvas_layout_rev" => s.canvas_layout_rev = v.parse().unwrap_or(0),
                 _ => {}
             }
@@ -185,19 +340,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn canvas_background_setting_only_accepts_managed_image_names() {
+        assert!(is_managed_canvas_background("canvas_background_123.png"));
+        assert!(is_managed_canvas_background("canvas_background_9.JPEG"));
+        assert!(!is_managed_canvas_background("catalog.tsv"));
+        assert!(!is_managed_canvas_background("canvas_background_x.exe"));
+        assert!(!is_managed_canvas_background("../canvas_background_x.png"));
+        assert!(!is_managed_canvas_background(
+            "folder/canvas_background_x.png"
+        ));
+        let rows = vec![
+            vec!["key".into(), "value".into()],
+            vec!["canvas_background".into(), "catalog.tsv".into()],
+        ];
+        assert_eq!(
+            Settings::from_rows(&rows).unwrap().canvas_background,
+            String::new()
+        );
+    }
+
+    #[test]
     fn settings_round_trip() {
         let s = Settings {
             view: ViewMode::Canvas,
             canvas_mode: CanvasMode::Edit,
+            canvas_preset: CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Tidy),
             animation: false,
             show_system: true,
             window_x: 100,
             window_y: 50,
             zoom: 1.25,
-            manual_layout: true,
             ..Settings::default()
         };
         let back = Settings::from_rows(&s.rows()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn legacy_canvas_flows_migrate_to_expected_direction_and_style() {
+        for (old, want) in [
+            ("center", (CanvasDirection::Center, CanvasStyle::Repel)),
+            ("left", (CanvasDirection::Left, CanvasStyle::Repel)),
+            ("right", (CanvasDirection::Right, CanvasStyle::Repel)),
+            ("tidy", (CanvasDirection::Right, CanvasStyle::Tidy)),
+        ] {
+            let rows = vec![
+                vec!["key".into(), "value".into()],
+                vec!["canvas_flow".into(), old.into()],
+            ];
+            let got = Settings::from_rows(&rows).unwrap().canvas_preset;
+            assert_eq!((got.direction, got.style), want);
+        }
+        for preset in CanvasPreset::all() {
+            assert_eq!(CanvasPreset::parse(preset.as_str()), preset);
+        }
     }
 }

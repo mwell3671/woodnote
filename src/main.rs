@@ -13,6 +13,9 @@ mod gdi;
 mod winapp;
 
 fn main() {
+    if let Some(code) = woodnote::update::run_helper_if_requested() {
+        std::process::exit(code);
+    }
     let dir = winapp::resolve_data_dir();
     if let Err(e) = winapp::run(dir) {
         eprintln!("木笺启动失败：{e}");

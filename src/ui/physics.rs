@@ -416,27 +416,33 @@ impl Jelly {
         self.nodes.get(key).is_some_and(|n| n.spawn_delay <= 0.0)
     }
 
-    /// Points for edge `i` from rendered node positions through its spring particles.
-    pub fn edge_points(&self, i: usize) -> Vec<Vec2> {
+    /// Fill `out` with edge `i` points without allocating a fresh vector per frame.
+    pub fn edge_points_into(&self, i: usize, out: &mut Vec<Vec2>) {
+        out.clear();
         let Some(e) = self.edges.get(i) else {
-            return Vec::new();
+            return;
         };
         let Some(a) = self.nodes.get(&e.from) else {
-            return Vec::new();
+            return;
         };
         let Some(b) = self.nodes.get(&e.to) else {
-            return Vec::new();
+            return;
         };
         if a.spawn_delay > 0.0 || b.spawn_delay > 0.0 {
-            return Vec::new();
+            return;
         }
-        let mut pts = Vec::with_capacity(EDGE_PARTICLES + 2);
         let (from, to) =
             rect_edge_anchors((a.pos.x, a.pos.y, a.w, a.h), (b.pos.x, b.pos.y, b.w, b.h));
-        pts.push(from);
-        pts.extend(e.points.iter().copied());
-        pts.push(to);
-        pts
+        out.push(from);
+        out.extend(e.points.iter().copied());
+        out.push(to);
+    }
+
+    /// Points for edge `i` from rendered node positions through its spring particles.
+    pub fn edge_points(&self, i: usize) -> Vec<Vec2> {
+        let mut out = Vec::with_capacity(EDGE_PARTICLES + 2);
+        self.edge_points_into(i, &mut out);
+        out
     }
 
     /// Add a small, depth-graded inertial kick when the user moves the camera.
@@ -506,7 +512,7 @@ impl Jelly {
         for _ in 0..substeps {
             // Free nodes spring to their rest targets. Cards under the pointer are already at
             // their direct-manipulation positions and are left untouched until release.
-            let held: Vec<String> = self.drag_group.clone();
+            let held = &self.drag_group;
             for (key, n) in self.nodes.iter_mut() {
                 if n.spawn_delay > 0.0 {
                     // Waiting behind the parent: stays hidden until its turn to pop out.
@@ -544,9 +550,12 @@ impl Jelly {
                     continue;
                 };
                 let Some(b) = nodes.get(&e.to) else { continue };
+                let (from, to) =
+                    rect_edge_anchors((a.pos.x, a.pos.y, a.w, a.h), (b.pos.x, b.pos.y, b.w, b.h));
+                let (c1, c2) = edge_controls(from, to);
                 for k in 0..e.points.len() {
                     let t = (k + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
-                    let base = baseline_between_nodes(a, b, t);
+                    let base = cubic(from, c1, c2, to, t);
                     let p = &mut e.points[k];
                     let v = &mut e.vels[k];
                     let ax = (base.x - p.x) * EDGE_K - v.x * EDGE_C;
@@ -564,6 +573,16 @@ impl Jelly {
     }
 
     pub fn set_active_for_wake(&mut self) {
+        self.active = true;
+    }
+
+    /// Layout changes keep every card's current position/velocity, then briefly use the lively
+    /// under-damped spring so branches visibly swing through the new direction and settle.
+    pub fn bounce_all(&mut self) {
+        for node in self.nodes.values_mut() {
+            node.spawn_delay = 0.0;
+            node.sprouting = true;
+        }
         self.active = true;
     }
 }
@@ -614,9 +633,8 @@ impl CameraSpring {
     }
 
     pub fn set_zoom_target(&mut self, z: f32) {
-        // Automated fit may go down to ~0.38 on dense multi-branch views; manual wheel still
-        // clamps its own requests to the friendlier 0.4..2.0 range in the input handler.
-        let z = z.clamp(0.2, 2.0);
+        // Overview fitting may need a very small zoom to include a dense tidy/ring layout.
+        let z = z.clamp(0.02, 2.0);
         if (z - self.tzoom).abs() > 0.0001 {
             self.tzoom = z;
             self.active = true;
@@ -663,7 +681,7 @@ impl CameraSpring {
             self.vz += az * h;
             self.zoom += self.vz * h;
         }
-        self.zoom = self.zoom.clamp(0.2, 2.0);
+        self.zoom = self.zoom.clamp(0.02, 2.0);
         if (self.x - self.tx).abs() < 0.02
             && (self.y - self.ty).abs() < 0.02
             && self.vx.abs() < 0.15
@@ -739,6 +757,83 @@ mod tests {
         }
         let v = build_view(&c, &tree, &ViewOptions::default());
         compute_layout(&c, &tree, &v)
+    }
+
+    #[test]
+    fn layout_switch_flies_from_live_positions_with_jelly_overshoot() {
+        use crate::settings::{CanvasDirection as D, CanvasPreset, CanvasStyle as S};
+        let mut tree = FolderTree::default_tree();
+        tree.set_expanded("cat02", true);
+        let mut c = Catalog::new();
+        for id in ["a", "b", "g"] {
+            c.insert_or_replace(AppItem {
+                id: id.into(),
+                kind: ItemKind::Exe,
+                name: id.into(),
+                folder_id: "cat02".into(),
+                target: format!(r"C:\{id}.exe"),
+                args: String::new(),
+                notes: String::new(),
+                hidden: false,
+                pinned: true,
+                status: "normal".into(),
+                version: String::new(),
+                publisher: String::new(),
+                source: "t".into(),
+            });
+        }
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        let right = crate::ui::layout::compute_layout_with_options(
+            &c,
+            &tree,
+            &v,
+            &std::collections::HashSet::new(),
+            CanvasPreset::new(D::Right, S::Repel),
+            &crate::layout::NodeSizes::default(),
+        );
+        let left = crate::ui::layout::compute_layout_with_options(
+            &c,
+            &tree,
+            &v,
+            &std::collections::HashSet::new(),
+            CanvasPreset::new(D::Left, S::Repel),
+            &crate::layout::NodeSizes::default(),
+        );
+        let mut j = Jelly::new(&right);
+        let start = j.node_pos("a").unwrap();
+        let target_node = left.node("a").unwrap();
+        let target = Vec2::new(target_node.x, target_node.y);
+        j.sync_layout(&left, true);
+        let retained = j.node_pos("a").unwrap();
+        assert!((retained.x - start.x).abs() < 0.001 && (retained.y - start.y).abs() < 0.001);
+        j.bounce_all();
+        let dx = target.x - start.x;
+        let dy = target.y - start.y;
+        let total = dx.hypot(dy).max(1.0);
+        let (ux, uy) = (dx / total, dy / total);
+        let mut max_progress = 0.0f32;
+        let mut saw_midflight = false;
+        for _ in 0..420 {
+            j.step(1.0 / 60.0);
+            let p = j.node_pos("a").unwrap();
+            let progress = (p.x - start.x) * ux + (p.y - start.y) * uy;
+            if progress > total * 0.04 && progress < total * 0.86 {
+                saw_midflight = true;
+            }
+            max_progress = max_progress.max(progress);
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(saw_midflight, "layout change must not jump in one frame");
+        assert!(
+            max_progress > total + 0.8,
+            "missing jelly overshoot: {max_progress} vs {total}"
+        );
+        assert!(max_progress < total * 1.45, "overshoot must stay gentle");
+        let end = j.node_pos("a").unwrap();
+        assert!((end.x - target.x).abs() < 0.1 && (end.y - target.y).abs() < 0.1);
+        assert!(!j.is_active());
     }
 
     #[test]

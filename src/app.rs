@@ -3,13 +3,11 @@ use std::path::{Path, PathBuf};
 
 use crate::catalog::Catalog;
 use crate::folders::{FolderTree, F_INBOX, F_SYSTEM, ROOT};
-use crate::layout::ManualLayout;
+use crate::layout::{ManualLayout, ManualLayouts, NodeSizes};
 use crate::merge::{claim_if_needed, RegistryRecord, ScanReport};
 use crate::model::AppItem;
-use crate::settings::{CanvasMode, Settings, ViewMode};
-use crate::ui::layout::{
-    compute_layout_with_collapsed, manual_layout_nodes_with_collapsed, Layout,
-};
+use crate::settings::{is_managed_canvas_background, CanvasMode, CanvasPreset, Settings, ViewMode};
+use crate::ui::layout::{compute_layout_with_options, manual_layout_nodes_with_options, Layout};
 use crate::ui::outline::{build_outline, OutlineRow};
 use crate::ui::physics::{CameraSpring, Jelly};
 use crate::view::{build_view, ViewData, ViewOptions};
@@ -19,7 +17,10 @@ pub struct DataPaths {
     pub dir: PathBuf,
     pub catalog: PathBuf,
     pub folders: PathBuf,
+    /// Pre-3.0 single manual snapshot; read once to seed `layouts` and deliberately retained.
     pub layout: PathBuf,
+    pub layouts: PathBuf,
+    pub sizes: PathBuf,
     pub settings: PathBuf,
     pub sources: PathBuf,
     pub canvas_state: PathBuf,
@@ -32,6 +33,8 @@ impl DataPaths {
             catalog: dir.join("catalog.tsv"),
             folders: dir.join("folders.tsv"),
             layout: dir.join("layout.tsv"),
+            layouts: dir.join("layouts.tsv"),
+            sizes: dir.join("sizes.tsv"),
             settings: dir.join("settings.tsv"),
             sources: dir.join("sources.txt"),
             canvas_state: dir.join("canvas_collapsed.txt"),
@@ -44,7 +47,10 @@ pub struct App {
     pub paths: DataPaths,
     pub catalog: Catalog,
     pub folders: FolderTree,
+    /// The active preset's hand-placed coordinates. Other presets stay in `manuals`.
     pub manual: ManualLayout,
+    pub manuals: ManualLayouts,
+    pub sizes: NodeSizes,
     pub settings: Settings,
     pub query: String,
     pub view: ViewData,
@@ -75,16 +81,33 @@ impl App {
         let view = build_view(&catalog, &folders, &v);
         let rows = build_outline(&catalog, &folders, &view);
         let canvas_collapsed = load_canvas_collapsed(&paths.canvas_state, &folders);
-        let layout = compute_layout_with_collapsed(&catalog, &folders, &view, &canvas_collapsed);
         let mut settings = Settings::load(&paths.settings).unwrap_or_default();
-        let manual = ManualLayout::load(&paths.layout).unwrap_or_default();
-        if manual.is_empty() {
-            settings.manual_layout = false;
+        let sizes = NodeSizes::load(&paths.sizes).unwrap_or_default();
+        let mut manuals = ManualLayouts::load(&paths.layouts).unwrap_or_default();
+        if !paths.layouts.exists() && paths.layout.exists() {
+            // The first upgraded launch assigns the lone old snapshot to the migrated preset.
+            // Keep layout.tsv as a fallback until the new store has been written successfully.
+            if let Ok(legacy) = ManualLayout::load(&paths.layout) {
+                if !legacy.is_empty() {
+                    let preset = settings.canvas_preset;
+                    manuals.set(preset, legacy);
+                    let _ = manuals.save(&paths.layouts);
+                }
+            }
         }
+        let manual = manuals.take(settings.canvas_preset);
+        let layout = compute_layout_with_options(
+            &catalog,
+            &folders,
+            &view,
+            &canvas_collapsed,
+            settings.canvas_preset,
+            &sizes,
+        );
         if settings.canvas_layout_rev != crate::settings::CANVAS_LAYOUT_REV {
-            if !settings.manual_layout {
-                // Automatic geometry changed (radial fan). Refit on first launch instead of
-                // showing the new tree through a stale single-column camera.
+            if manual.is_empty() {
+                // Automatic geometry changed. Refit on first launch instead of showing the new
+                // tree through a stale camera.
                 settings.camera_x = 64.0;
                 settings.camera_y = -1.0;
                 settings.zoom = 1.0;
@@ -106,6 +129,8 @@ impl App {
             catalog,
             folders,
             manual,
+            manuals,
+            sizes,
             settings,
             query: String::new(),
             view,
@@ -118,7 +143,7 @@ impl App {
             scan_summary: String::new(),
             deep_summary: String::new(),
         };
-        let keep = app.settings.manual_layout;
+        let keep = app.manual_layout();
         app.apply_layout(keep);
         Ok(app)
     }
@@ -131,21 +156,29 @@ impl App {
         }
     }
 
+    pub fn manual_layout(&self) -> bool {
+        !self.manual.is_empty()
+    }
+
     fn apply_layout(&mut self, keep_motion: bool) {
-        self.layout = if self.settings.manual_layout {
-            manual_layout_nodes_with_collapsed(
+        self.layout = if self.manual_layout() {
+            manual_layout_nodes_with_options(
                 &self.catalog,
                 &self.folders,
                 &self.view,
                 &self.manual.coords,
                 &self.canvas_collapsed,
+                self.settings.canvas_preset,
+                &self.sizes,
             )
         } else {
-            compute_layout_with_collapsed(
+            compute_layout_with_options(
                 &self.catalog,
                 &self.folders,
                 &self.view,
                 &self.canvas_collapsed,
+                self.settings.canvas_preset,
+                &self.sizes,
             )
         };
         let life_canvas =
@@ -187,7 +220,104 @@ impl App {
         s.save(&self.paths.settings)
     }
     pub fn save_manual(&self) -> Result<(), String> {
-        self.manual.save(&self.paths.layout)
+        let mut all = self.manuals.clone();
+        all.set(self.settings.canvas_preset, self.manual.clone());
+        all.save(&self.paths.layouts)
+    }
+    pub fn save_sizes(&self) -> Result<(), String> {
+        self.sizes.save(&self.paths.sizes)
+    }
+
+    pub fn canvas_background_path(&self) -> Option<PathBuf> {
+        let name = self.settings.canvas_background.as_str();
+        if is_managed_canvas_background(name) {
+            Some(self.paths.dir.join(name))
+        } else {
+            None
+        }
+    }
+
+    pub fn import_canvas_background(&mut self, source: &Path) -> Result<PathBuf, String> {
+        let ext = source
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "bmp" | "gif" | "tif" | "tiff"
+        ) {
+            return Err("请选择 PNG、JPG、BMP、GIF 或 TIFF 图片".into());
+        }
+        let meta = std::fs::metadata(source).map_err(|e| format!("无法读取图片：{e}"))?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 64 * 1024 * 1024 {
+            return Err("图片为空或超过 64 MB".into());
+        }
+        let bytes = std::fs::read(source).map_err(|e| format!("无法读取图片：{e}"))?;
+        std::fs::create_dir_all(&self.paths.dir).map_err(|e| format!("无法准备数据目录：{e}"))?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let name = format!("canvas_background_{nonce}.{ext}");
+        let dest = self.paths.dir.join(&name);
+        std::fs::write(&dest, &bytes).map_err(|e| format!("无法保存画布图片：{e}"))?;
+        let old_name = std::mem::replace(&mut self.settings.canvas_background, name);
+        let old_wallpaper = self.settings.canvas_wallpaper;
+        self.settings.canvas_wallpaper = false;
+        if let Err(e) = self.save_settings() {
+            self.settings.canvas_background = old_name;
+            self.settings.canvas_wallpaper = old_wallpaper;
+            let _ = std::fs::remove_file(&dest);
+            return Err(e);
+        }
+        if is_managed_canvas_background(&old_name) && old_name != self.settings.canvas_background {
+            let _ = std::fs::remove_file(self.paths.dir.join(old_name));
+        }
+        Ok(dest)
+    }
+
+    pub fn clear_canvas_background(&mut self) -> Result<(), String> {
+        let old = std::mem::take(&mut self.settings.canvas_background);
+        let old_wallpaper = self.settings.canvas_wallpaper;
+        self.settings.canvas_wallpaper = false;
+        if let Err(e) = self.save_settings() {
+            self.settings.canvas_background = old;
+            self.settings.canvas_wallpaper = old_wallpaper;
+            return Err(e);
+        }
+        if is_managed_canvas_background(&old) {
+            let _ = std::fs::remove_file(self.paths.dir.join(old));
+        }
+        Ok(())
+    }
+
+    pub fn set_canvas_wallpaper(&mut self, on: bool) -> Result<bool, String> {
+        if self.settings.canvas_wallpaper == on {
+            return Ok(false);
+        }
+        let old_name = std::mem::take(&mut self.settings.canvas_background);
+        self.settings.canvas_wallpaper = on;
+        if let Err(e) = self.save_settings() {
+            self.settings.canvas_background = old_name;
+            self.settings.canvas_wallpaper = !on;
+            return Err(e);
+        }
+        if is_managed_canvas_background(&old_name) {
+            let _ = std::fs::remove_file(self.paths.dir.join(old_name));
+        }
+        Ok(true)
+    }
+
+    pub fn set_auto_update(&mut self, on: bool) -> Result<(), String> {
+        if self.settings.auto_update != on {
+            self.settings.auto_update = on;
+            if let Err(e) = self.save_settings() {
+                self.settings.auto_update = !on;
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     pub fn set_query(&mut self, q: &str) {
@@ -213,6 +343,66 @@ impl App {
             self.jelly = None;
             self.rebuild(false);
             self.save_settings()?;
+        }
+        Ok(())
+    }
+
+    /// Switch direction/arrangement without touching any preset's hand-placed snapshot. The
+    /// target comes from its saved snapshot when present, otherwise from its initial auto layout.
+    pub fn set_canvas_preset(&mut self, preset: CanvasPreset, animate: bool) -> Result<(), String> {
+        if self.settings.canvas_preset == preset {
+            return Ok(());
+        }
+        let old_preset = self.settings.canvas_preset;
+        let old_manual = self.manual.clone();
+        let old_manuals = self.manuals.clone();
+        self.manuals.set(old_preset, self.manual.clone());
+        self.manual = self.manuals.take(preset);
+        self.settings.canvas_preset = preset;
+        // Persist both halves before changing any on-screen layout. A failed write must leave
+        // the active preset, its live coordinates, and the selected menu state truthful.
+        if let Err(e) = self.save_manual() {
+            self.settings.canvas_preset = old_preset;
+            self.manual = old_manual;
+            self.manuals = old_manuals;
+            return Err(e);
+        }
+        if let Err(e) = self.save_settings() {
+            self.settings.canvas_preset = old_preset;
+            self.manual = old_manual;
+            self.manuals = old_manuals;
+            let _ = self.save_manual();
+            return Err(e);
+        }
+        // `rebuild(true)` keeps every card's live position and velocity for the jelly transition.
+        self.rebuild(animate);
+        if animate {
+            if let Some(j) = self.jelly.as_mut() {
+                j.bounce_all();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset_auto_layout(&mut self) -> Result<(), String> {
+        let old_manual = self.manual.clone();
+        let mut old_manuals = self.manuals.clone();
+        self.manual = ManualLayout::default();
+        self.manuals.snapshots.remove(&self.settings.canvas_preset);
+        if let Err(e) = self.save_manual() {
+            self.manual = old_manual;
+            old_manuals.snapshots.remove(&self.settings.canvas_preset);
+            self.manuals = old_manuals;
+            return Err(e);
+        }
+        self.rebuild(true);
+        if self.settings.view == ViewMode::Canvas
+            && self.settings.canvas_mode == CanvasMode::Life
+            && self.settings.animation
+        {
+            if let Some(j) = self.jelly.as_mut() {
+                j.bounce_all();
+            }
         }
         Ok(())
     }
@@ -251,6 +441,55 @@ impl App {
 
     pub fn canvas_is_expanded(&self, id: &str) -> bool {
         id == ROOT || !self.canvas_collapsed.contains(id)
+    }
+
+    pub fn canvas_all_expanded(&self) -> bool {
+        !self.folders.folders.is_empty()
+            && self
+                .folders
+                .folders
+                .iter()
+                .all(|f| f.id == ROOT || !self.canvas_collapsed.contains(&f.id))
+    }
+
+    pub fn canvas_all_gathered(&self) -> bool {
+        let mut folders = self.folders.folders.iter().filter(|f| f.id != ROOT);
+        let mut any = false;
+        for folder in &mut folders {
+            any = true;
+            if !self.canvas_collapsed.contains(&folder.id) {
+                return false;
+            }
+        }
+        any
+    }
+
+    pub fn expand_all_canvas_branches(&mut self) -> Result<bool, String> {
+        if self.canvas_collapsed.is_empty() {
+            return Ok(false);
+        }
+        self.canvas_collapsed.clear();
+        self.rebuild(true);
+        self.save_canvas_state()?;
+        Ok(true)
+    }
+
+    /// Collapse every non-root folder so only the root and first-level directories stay visible.
+    pub fn gather_canvas_branches(&mut self) -> Result<bool, String> {
+        let all: HashSet<String> = self
+            .folders
+            .folders
+            .iter()
+            .filter(|f| f.id != ROOT)
+            .map(|f| f.id.clone())
+            .collect();
+        if self.canvas_collapsed == all {
+            return Ok(false);
+        }
+        self.canvas_collapsed = all;
+        self.rebuild(true);
+        self.save_canvas_state()?;
+        Ok(true)
     }
 
     /// Toggle a branch in the mind-map only; the outline keeps its own expansion state.
@@ -343,6 +582,9 @@ impl App {
         let moved = self.catalog.move_folder_items(id, F_INBOX);
         self.folders.delete(id)?;
         self.manual.coords.remove(id);
+        self.manuals.forget_node(id);
+        self.sizes.remove(id);
+        let _ = self.save_sizes();
         self.canvas_collapsed.remove(id);
         let _ = self.save_canvas_state();
         self.rebuild(true);
@@ -429,27 +671,12 @@ impl App {
         for n in &self.layout.nodes {
             self.manual.set(&n.key, n.x, n.y);
         }
-        self.settings.manual_layout = true;
-        self.save_manual()?;
-        self.save_settings()
-    }
-
-    pub fn reset_auto_layout(&mut self) -> Result<(), String> {
-        self.settings.manual_layout = false;
-        self.manual.reset(&self.paths.layout)?;
-        self.jelly = None;
-        self.rebuild(true);
-        self.save_settings()
+        self.save_manual()
     }
 
     pub fn mark_manual_changed(&mut self) -> Result<(), String> {
         // Called after edit-mode drags updated self.manual and self.layout live.
-        self.save_manual()?;
-        if !self.settings.manual_layout {
-            self.settings.manual_layout = true;
-            self.save_settings()?;
-        }
-        Ok(())
+        self.save_manual()
     }
 
     pub fn apply_scan_report(
@@ -499,6 +726,7 @@ mod tests {
     use super::*;
     use crate::model::ItemKind;
     use crate::settings::CanvasMode;
+    use crate::settings::{CanvasDirection, CanvasStyle};
 
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("woodnote_app_{}_{}", name, std::process::id()));
@@ -593,7 +821,7 @@ mod tests {
         assert!(app.layout.node("a").is_some());
         assert!(app.jelly.is_some());
         app.snapshot_manual().unwrap();
-        assert!(app.settings.manual_layout);
+        assert!(app.manual_layout());
         assert!(!app.manual.is_empty());
         app.rebuild(false);
         assert!(app.jelly.is_some());
@@ -608,10 +836,128 @@ mod tests {
         let spring = app.jelly.as_ref().unwrap().node_pos("a").unwrap();
         assert!((spring.x - n.x).abs() < 0.01);
         app.reset_auto_layout().unwrap();
-        assert!(!app.settings.manual_layout);
+        assert!(!app.manual_layout());
         assert!(app.manual.is_empty());
         let back = app.layout.node("a").unwrap();
         assert!((back.x - old.x).abs() < 0.01);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_placements_are_isolated_per_preset_and_reset_only_current() {
+        let dir = tmpdir("mode_manuals");
+        let right = CanvasPreset::new(CanvasDirection::Right, CanvasStyle::Repel);
+        let left = CanvasPreset::new(CanvasDirection::Left, CanvasStyle::Tidy);
+        let mut app = App::load(&dir).unwrap();
+        app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
+        app.save_catalog().unwrap();
+        app.expand_all_canvas_branches().unwrap();
+        app.set_canvas_preset(right, false).unwrap();
+        app.snapshot_manual().unwrap();
+        app.manual.set("a", 777.0, 888.0);
+        app.save_manual().unwrap();
+
+        app.set_canvas_preset(left, false).unwrap();
+        assert!(
+            !app.manual_layout(),
+            "new preset starts from its auto layout"
+        );
+        assert_eq!(app.settings.canvas_preset, left);
+        app.snapshot_manual().unwrap();
+        app.manual.set("a", -777.0, 333.0);
+        app.save_manual().unwrap();
+
+        app.set_canvas_preset(right, false).unwrap();
+        assert_eq!(app.manual.get("a"), Some((777.0, 888.0)));
+        assert_eq!(
+            (
+                app.layout.node("a").unwrap().x,
+                app.layout.node("a").unwrap().y
+            ),
+            (777.0, 888.0)
+        );
+        app.reset_auto_layout().unwrap();
+        assert!(!app.manual_layout());
+        assert_eq!(app.manual.get("a"), None);
+
+        app.set_canvas_preset(left, false).unwrap();
+        assert_eq!(app.manual.get("a"), Some((-777.0, 333.0)));
+        let reopened = App::load(&dir).unwrap();
+        assert_eq!(reopened.settings.canvas_preset, left);
+        assert_eq!(reopened.manual.get("a"), Some((-777.0, 333.0)));
+        let mut reopened = reopened;
+        reopened.set_canvas_preset(right, false).unwrap();
+        assert!(!reopened.manual_layout());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_single_manual_file_migrates_without_being_deleted() {
+        let dir = tmpdir("legacy_layout");
+        let mut app = App::load(&dir).unwrap();
+        app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
+        app.save_catalog().unwrap();
+        app.expand_all_canvas_branches().unwrap();
+        app.snapshot_manual().unwrap();
+        app.manual.set("a", 612.0, -93.0);
+        app.manual.save(&dir.join("layout.tsv")).unwrap();
+        let _ = std::fs::remove_file(dir.join("layouts.tsv"));
+
+        let mut migrated = App::load(&dir).unwrap();
+        assert_eq!(migrated.manual.get("a"), Some((612.0, -93.0)));
+        assert!(
+            dir.join("layout.tsv").exists(),
+            "legacy backup stays untouched"
+        );
+        assert!(dir.join("layouts.tsv").exists());
+        let rows = crate::layout::ManualLayouts::load(&dir.join("layouts.tsv")).unwrap();
+        let expected = migrated.settings.canvas_preset;
+        assert_eq!(rows.get(expected).unwrap().get("a"), Some((612.0, -93.0)));
+        migrated.reset_auto_layout().unwrap();
+        let after_reset = App::load(&dir).unwrap();
+        assert!(
+            !after_reset.manual_layout(),
+            "a header-only layouts.tsv must prevent the retained legacy backup from resurrecting"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_preset_persistence_rolls_back_memory_and_settings() {
+        let dir = tmpdir("preset_rollback");
+        let mut app = App::load(&dir).unwrap();
+        app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
+        app.save_catalog().unwrap();
+        app.expand_all_canvas_branches().unwrap();
+        app.snapshot_manual().unwrap();
+        app.manual.set("a", 321.0, 654.0);
+        app.save_manual().unwrap();
+        let old_preset = app.settings.canvas_preset;
+        let old_manual = app.manual.clone();
+        let new_preset = CanvasPreset::new(CanvasDirection::Left, CanvasStyle::Tidy);
+
+        let good_layouts = app.paths.layouts.clone();
+        let layout_blocker = dir.join("layouts-is-a-directory");
+        std::fs::create_dir(&layout_blocker).unwrap();
+        app.paths.layouts = layout_blocker;
+        assert!(app.set_canvas_preset(new_preset, false).is_err());
+        assert_eq!(app.settings.canvas_preset, old_preset);
+        assert_eq!(app.manual, old_manual);
+        assert_eq!(app.manual.get("a"), Some((321.0, 654.0)));
+
+        app.paths.layouts = good_layouts;
+        let good_settings = app.paths.settings.clone();
+        let settings_blocker = dir.join("settings-is-a-directory");
+        std::fs::create_dir(&settings_blocker).unwrap();
+        app.paths.settings = settings_blocker;
+        assert!(app.set_canvas_preset(new_preset, false).is_err());
+        assert_eq!(app.settings.canvas_preset, old_preset);
+        assert_eq!(app.manual, old_manual);
+        app.paths.settings = good_settings;
+
+        let reopened = App::load(&dir).unwrap();
+        assert_eq!(reopened.settings.canvas_preset, old_preset);
+        assert_eq!(reopened.manual.get("a"), Some((321.0, 654.0)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -738,5 +1084,145 @@ mod tests {
         assert_eq!(again.catalog.get("app-x").unwrap().folder_id, "cat04");
         assert!(again.layout.node("app-x").is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_all_and_gather_persist_and_gather_leaves_only_first_level() {
+        let dir = tmpdir("branch_toggle");
+        let mut app = App::load(&dir).unwrap();
+        let nested = app.create_folder("cat02", "深层").unwrap();
+        app.catalog
+            .insert_or_replace(sample("deep-app", "Deep", &nested));
+        app.catalog
+            .insert_or_replace(sample("top-app", "Top", "cat02"));
+        app.save_catalog().unwrap();
+        app.set_view(ViewMode::Canvas).unwrap();
+        assert!(!app.canvas_all_expanded());
+        assert!(app.expand_all_canvas_branches().unwrap());
+        assert!(app.canvas_all_expanded());
+        assert!(app.layout.node("deep-app").is_some());
+        let reopened = App::load(&dir).unwrap();
+        assert!(reopened.canvas_all_expanded());
+        let mut app = reopened;
+        assert!(app.gather_canvas_branches().unwrap());
+        assert!(!app.canvas_all_expanded());
+        assert!(app.layout.node("cat02").is_some());
+        assert!(app.layout.node("top-app").is_none());
+        assert!(app.layout.node(&nested).is_none());
+        let again = App::load(&dir).unwrap();
+        assert!(!again.canvas_all_expanded());
+        assert!(again.layout.node("cat02").is_some());
+        assert!(again.layout.node("top-app").is_none());
+
+        let mut partial = again;
+        partial.toggle_canvas_expanded("cat02").unwrap();
+        assert!(!partial.canvas_all_expanded());
+        assert!(!partial.canvas_all_gathered());
+        assert!(partial.layout.node("top-app").is_some());
+        assert!(
+            partial.gather_canvas_branches().unwrap(),
+            "a partially open canvas must still be able to gather"
+        );
+        assert!(partial.canvas_all_gathered());
+        assert!(partial.layout.node("top-app").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canvas_preset_and_independent_card_sizes_survive_restart_and_auto_reset() {
+        let dir = tmpdir("flow_sizes");
+        let mut app = App::load(&dir).unwrap();
+        app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
+        app.save_catalog().unwrap();
+        let center = CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel);
+        app.set_canvas_preset(center, false).unwrap();
+        app.expand_all_canvas_branches().unwrap();
+        app.sizes.set("a", 420.0, 88.0);
+        app.sizes.set("cat02", 310.0, 76.0);
+        app.save_sizes().unwrap();
+        app.snapshot_manual().unwrap();
+        let mut again = App::load(&dir).unwrap();
+        assert_eq!(again.settings.canvas_preset, center);
+        assert_eq!(again.layout.node("a").unwrap().rect().2, 420.0);
+        assert_eq!(again.layout.node("a").unwrap().rect().3, 88.0);
+        assert_eq!(again.layout.node("cat02").unwrap().rect().2, 310.0);
+        again.reset_auto_layout().unwrap();
+        let after_reset = App::load(&dir).unwrap();
+        assert_eq!(after_reset.settings.canvas_preset, center);
+        assert!(!after_reset.manual_layout());
+        assert_eq!(after_reset.layout.node("a").unwrap().w, 420.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imported_canvas_background_is_copied_remembered_replaced_and_cleared() {
+        let dir = tmpdir("canvas_bg");
+        let source_dir = tmpdir("canvas_bg_source");
+        let ledger = dir.join("sentinel.txt");
+        std::fs::write(&ledger, b"sentinel-ledger").unwrap();
+        let first = source_dir.join("first.png");
+        let second = source_dir.join("second.jpg");
+        std::fs::write(&first, b"first-image-bytes").unwrap();
+        std::fs::write(&second, b"second-image-bytes").unwrap();
+        let mut app = App::load(&dir).unwrap();
+        let saved = app.import_canvas_background(&first).unwrap();
+        assert!(saved.starts_with(&dir));
+        assert_eq!(std::fs::read(&saved).unwrap(), b"first-image-bytes");
+        let reopened = App::load(&dir).unwrap();
+        assert_eq!(reopened.canvas_background_path(), Some(saved.clone()));
+        let mut app = reopened;
+        let replaced = app.import_canvas_background(&second).unwrap();
+        assert_ne!(replaced, saved);
+        assert!(
+            !saved.exists(),
+            "old copied image is removed after replacement"
+        );
+        assert_eq!(std::fs::read(&replaced).unwrap(), b"second-image-bytes");
+        assert!(app
+            .import_canvas_background(&source_dir.join("x.webp"))
+            .is_err());
+        app.settings.canvas_background = "sentinel.txt".into();
+        assert_eq!(app.canvas_background_path(), None);
+        let third = source_dir.join("third.png");
+        std::fs::write(&third, b"third-image-bytes").unwrap();
+        let replaced_again = app.import_canvas_background(&third).unwrap();
+        assert_eq!(std::fs::read(&ledger).unwrap(), b"sentinel-ledger");
+        app.clear_canvas_background().unwrap();
+        assert_eq!(std::fs::read(&ledger).unwrap(), b"sentinel-ledger");
+        assert!(!replaced_again.exists());
+        let _ = std::fs::remove_file(&replaced);
+        assert_eq!(App::load(&dir).unwrap().canvas_background_path(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&source_dir);
+    }
+
+    #[test]
+    fn wallpaper_mode_replaces_local_background_and_auto_update_defaults_on() {
+        let dir = tmpdir("canvas_wallpaper");
+        let source_dir = tmpdir("canvas_wallpaper_src");
+        let source = source_dir.join("local.png");
+        std::fs::write(&source, b"local-image").unwrap();
+        let mut app = App::load(&dir).unwrap();
+        assert!(
+            app.settings.auto_update,
+            "fresh settings default to auto update on"
+        );
+        let local = app.import_canvas_background(&source).unwrap();
+        assert!(local.exists());
+        assert!(app.set_canvas_wallpaper(true).unwrap());
+        assert!(app.settings.canvas_wallpaper);
+        assert_eq!(app.settings.canvas_background, "");
+        assert!(!local.exists());
+        let mut again = App::load(&dir).unwrap();
+        assert!(again.settings.canvas_wallpaper);
+        assert_eq!(again.canvas_background_path(), None);
+        again.set_auto_update(false).unwrap();
+        let again = App::load(&dir).unwrap();
+        assert!(!again.settings.auto_update);
+        let mut again = again;
+        again.clear_canvas_background().unwrap();
+        assert!(!App::load(&dir).unwrap().settings.canvas_wallpaper);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&source_dir);
     }
 }

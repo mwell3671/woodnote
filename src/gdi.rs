@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::path::Path;
 
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Gdi::{
@@ -22,6 +23,13 @@ pub struct GdiPlus {
     brushes: HashMap<u32, *mut GpSolidFill>,
     pens: HashMap<(u32, u32), *mut GpPen>,
     pub graphics: *mut GpGraphics,
+    text_buf: Vec<u16>,
+    soft_a: Vec<(f32, f32)>,
+    soft_b: Vec<(f32, f32)>,
+    point_buf: Vec<PointF>,
+    bg_image: *mut GpImage,
+    bg_w: u32,
+    bg_h: u32,
 }
 
 pub struct BackBuffer {
@@ -82,6 +90,29 @@ impl Drop for BackBuffer {
             let _ = DeleteObject(HGDIOBJ(self.bmp.0));
             let _ = DeleteDC(self.dc);
         }
+    }
+}
+
+fn load_image_file(path: &Path) -> Result<(*mut GpImage, u32, u32), String> {
+    let p = path.to_string_lossy();
+    let wide: Vec<u16> = p.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut image: *mut GpImage = std::ptr::null_mut();
+        let status = GdipLoadImageFromFile(PCWSTR(wide.as_ptr()), &mut image);
+        if status.0 != 0 || image.is_null() {
+            return Err("这个文件无法作为图片读取".into());
+        }
+        let mut w = 0u32;
+        let mut h = 0u32;
+        if GdipGetImageWidth(image, &mut w).0 != 0
+            || GdipGetImageHeight(image, &mut h).0 != 0
+            || w == 0
+            || h == 0
+        {
+            let _ = GdipDisposeImage(image);
+            return Err("图片尺寸无效".into());
+        }
+        std::result::Result::Ok((image, w, h))
     }
 }
 
@@ -156,6 +187,13 @@ impl GdiPlus {
                 brushes: HashMap::new(),
                 pens: HashMap::new(),
                 graphics: std::ptr::null_mut(),
+                text_buf: Vec::with_capacity(128),
+                soft_a: Vec::with_capacity(64),
+                soft_b: Vec::with_capacity(128),
+                point_buf: Vec::with_capacity(128),
+                bg_image: std::ptr::null_mut(),
+                bg_w: 0,
+                bg_h: 0,
             })
         }
     }
@@ -241,6 +279,24 @@ impl GdiPlus {
             let _ = GdipSetPenLineJoin(p, LineJoinRound);
             self.pens.insert(key, p);
             p
+        }
+    }
+
+    pub fn set_clip_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if self.graphics.is_null() {
+            return;
+        }
+        unsafe {
+            let _ = GdipSetClipRect(self.graphics, x, y, w, h, CombineModeReplace);
+        }
+    }
+
+    pub fn reset_clip(&mut self) {
+        if self.graphics.is_null() {
+            return;
+        }
+        unsafe {
+            let _ = GdipResetClip(self.graphics);
         }
     }
 
@@ -429,22 +485,32 @@ impl GdiPlus {
         if pts.len() < 2 {
             return;
         }
-        let mut cur = pts.to_vec();
+        self.soft_a.clear();
+        self.soft_a.extend_from_slice(pts);
         for _ in 0..3 {
-            let mut next = Vec::with_capacity(cur.len() * 2);
-            next.push(cur[0]);
-            for w in cur.windows(2) {
+            self.soft_b.clear();
+            self.soft_b.push(self.soft_a[0]);
+            for w in self.soft_a.windows(2) {
                 let (a, b) = (w[0], w[1]);
-                next.push((a.0 * 0.75 + b.0 * 0.25, a.1 * 0.75 + b.1 * 0.25));
-                next.push((a.0 * 0.25 + b.0 * 0.75, a.1 * 0.25 + b.1 * 0.75));
+                self.soft_b
+                    .push((a.0 * 0.75 + b.0 * 0.25, a.1 * 0.75 + b.1 * 0.25));
+                self.soft_b
+                    .push((a.0 * 0.25 + b.0 * 0.75, a.1 * 0.25 + b.1 * 0.75));
             }
-            next.push(*cur.last().unwrap());
-            cur = next;
+            self.soft_b.push(*self.soft_a.last().unwrap());
+            std::mem::swap(&mut self.soft_a, &mut self.soft_b);
         }
-        let pf: Vec<PointF> = cur.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
+        self.point_buf.clear();
+        self.point_buf
+            .extend(self.soft_a.iter().map(|&(x, y)| PointF { X: x, Y: y }));
         let p = self.pen(argb, width);
         unsafe {
-            let _ = GdipDrawLines(self.graphics, p, pf.as_ptr(), pf.len() as i32);
+            let _ = GdipDrawLines(
+                self.graphics,
+                p,
+                self.point_buf.as_ptr(),
+                self.point_buf.len() as i32,
+            );
         }
     }
 
@@ -502,7 +568,8 @@ impl GdiPlus {
             _ => self.format_left,
         };
         let b = self.brush(color.argb(alpha));
-        let units: Vec<u16> = text.encode_utf16().collect();
+        self.text_buf.clear();
+        self.text_buf.extend(text.encode_utf16());
         let rect = RectF {
             X: x,
             Y: y,
@@ -512,8 +579,8 @@ impl GdiPlus {
         unsafe {
             let _ = GdipDrawString(
                 self.graphics,
-                PCWSTR(units.as_ptr()),
-                units.len() as i32,
+                PCWSTR(self.text_buf.as_ptr()),
+                self.text_buf.len() as i32,
                 font,
                 &rect,
                 fmt,
@@ -527,7 +594,8 @@ impl GdiPlus {
         if font.is_null() || text.is_empty() {
             return 0.0;
         }
-        let units: Vec<u16> = text.encode_utf16().collect();
+        self.text_buf.clear();
+        self.text_buf.extend(text.encode_utf16());
         let rect = RectF {
             X: 0.0,
             Y: 0.0,
@@ -540,8 +608,8 @@ impl GdiPlus {
         unsafe {
             let _ = GdipMeasureString(
                 self.graphics,
-                PCWSTR(units.as_ptr()),
-                units.len() as i32,
+                PCWSTR(self.text_buf.as_ptr()),
+                self.text_buf.len() as i32,
                 font,
                 &rect,
                 self.format_left,
@@ -552,12 +620,88 @@ impl GdiPlus {
         }
         bounds.Width
     }
+
+    pub fn validate_image_file(path: &Path) -> Result<(), String> {
+        let (image, _, _) = load_image_file(path)?;
+        unsafe {
+            let _ = GdipDisposeImage(image);
+        }
+        std::result::Result::Ok(())
+    }
+
+    pub fn load_background(&mut self, path: &Path) -> Result<(), String> {
+        let (image, w, h) = load_image_file(path)?;
+        unsafe {
+            if !self.bg_image.is_null() {
+                let _ = GdipDisposeImage(self.bg_image);
+            }
+        }
+        self.bg_image = image;
+        self.bg_w = w;
+        self.bg_h = h;
+        std::result::Result::Ok(())
+    }
+
+    pub fn clear_background(&mut self) {
+        unsafe {
+            if !self.bg_image.is_null() {
+                let _ = GdipDisposeImage(self.bg_image);
+            }
+        }
+        self.bg_image = std::ptr::null_mut();
+        self.bg_w = 0;
+        self.bg_h = 0;
+    }
+
+    pub fn has_background(&self) -> bool {
+        !self.bg_image.is_null()
+    }
+
+    /// Draw the image with aspect-preserving cover crop into the viewport rectangle.
+    pub fn draw_background(&self, x: f32, y: f32, w: f32, h: f32) {
+        if self.bg_image.is_null() || self.graphics.is_null() || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let iw = self.bg_w as f32;
+        let ih = self.bg_h as f32;
+        let img_ar = iw / ih;
+        let dst_ar = w / h;
+        let (sx, sy, sw, sh) = if img_ar > dst_ar {
+            let sw = ih * dst_ar;
+            ((iw - sw) * 0.5, 0.0, sw, ih)
+        } else {
+            let sh = iw / dst_ar;
+            (0.0, (ih - sh) * 0.5, iw, sh)
+        };
+        unsafe {
+            let _ = GdipDrawImageRectRect(
+                self.graphics,
+                self.bg_image,
+                x,
+                y,
+                w,
+                h,
+                sx,
+                sy,
+                sw,
+                sh,
+                UnitPixel,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            );
+        }
+    }
 }
 
 impl Drop for GdiPlus {
     fn drop(&mut self) {
         unsafe {
             self.end();
+            if !self.bg_image.is_null() {
+                let _ = GdipDisposeImage(self.bg_image);
+                self.bg_image = std::ptr::null_mut();
+            }
             for (_, f) in self.fonts.drain() {
                 let _ = GdipDeleteFont(f);
             }

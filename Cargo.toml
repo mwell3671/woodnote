@@ -1,6 +1,6 @@
 [package]
 name = "woodnote"
-version = "0.2.0-preview.2"
+version = "0.2.0-preview.3"
 edition = "2021"
 license = "MIT"
 description = "Woodnote — a small native Windows app for collecting and arranging your software as a living tree"
@@ -18,15 +18,19 @@ path = "src/main.rs"
 [dependencies]
 windows = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_GdiPlus",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Controls",
+  "Win32_UI_Controls_Dialogs",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_HiDpi",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
   "Win32_System_Registry",
   "Win32_System_LibraryLoader",
   "Win32_System_SystemServices",
@@ -37,6 +41,11 @@ windows = { version = "0.61", features = [
   "Win32_System_Variant",
   "Win32_System_Environment",
 ] }
+
+ed25519-dalek = "2.2.0"
+hex = "0.4"
+sha2 = "0.10"
+ureq = { version = "2.12.1", default-features = false, features = ["native-tls"] }
 
 [build-dependencies]
 winresource = "0.1"

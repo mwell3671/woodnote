@@ -1,19 +1,18 @@
 #![allow(dead_code)]
-use std::collections::HashMap;
-
+use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, PAINTSTRUCT};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowTextLengthW, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
+    GetClientRect, GetWindowTextLengthW, IsZoomed, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
 };
 use woodnote::model::ItemKind;
-use woodnote::settings::{CanvasMode, ViewMode};
+use woodnote::settings::{CanvasDirection, CanvasMode, CanvasStyle, ViewMode};
 use woodnote::ui::layout::LayoutKind;
 use woodnote::ui::physics::{edge_controls, rect_edge_anchors, Vec2};
 use woodnote::ui::theme::{Rgb, WARM};
 
-use super::{Action, DragDomain, EditorKind, HitRegion, WinApp};
+use super::{Action, DragDomain, EditorKind, HitRegion, LabelLayout, Modal, WinApp};
 use crate::gdi::BackBuffer;
 
 const BAR_X: f32 = 16.0;
@@ -71,12 +70,15 @@ fn draw_dashed_guide(
 
 impl WinApp {
     pub fn on_paint(&mut self, hwnd: HWND) {
+        let paint_start = Instant::now();
+        let mut present_elapsed = 0u128;
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc = windows::Win32::Foundation::RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             self.apply_viewport(rc.right - rc.left, rc.bottom - rc.top);
+            self.pump_motion();
             let recreate = match &self.back {
                 None => true,
                 Some(b) => b.w != self.pixel_w || b.h != self.pixel_h,
@@ -95,11 +97,117 @@ impl WinApp {
             if has_back {
                 self.draw_all();
                 if let Some(b) = &self.back {
+                    let t = Instant::now();
                     b.present(hdc);
+                    present_elapsed = t.elapsed().as_nanos();
                 }
             }
             let _ = EndPaint(hwnd, &ps);
         }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            let now = Instant::now();
+            stats.frames += 1;
+            stats.present_ns += present_elapsed;
+            stats.paint_ns += now.duration_since(paint_start).as_nanos();
+            if let Some(prev) = stats.last_frame {
+                stats
+                    .gaps_ms
+                    .push(now.duration_since(prev).as_secs_f32() * 1000.0);
+            }
+            stats.last_frame = Some(now);
+        }
+    }
+
+    fn draw_backdrop(&mut self, w: f32, h: f32) {
+        let g = &mut self.gdip;
+        let show_image = self.core.settings.view == ViewMode::Canvas && g.has_background();
+        if show_image {
+            g.draw_background(0.0, 0.0, w, h);
+            return;
+        }
+        g.fill_round_rect_vgradient(
+            0.0,
+            0.0,
+            w,
+            h,
+            0.0,
+            WARM.canvas_top.opaque(),
+            WARM.canvas_bottom.opaque(),
+        );
+        // A barely-there warm light bloom replaces the old decorative colour discs.
+        g.fill_round_rect_vgradient(
+            w * 0.18,
+            0.0,
+            w * 0.64,
+            h * 0.2,
+            0.0,
+            WARM.paper.lighten(0.2).argb(42),
+            WARM.paper.argb(0),
+        );
+    }
+
+    fn frame_cache_key(&self) -> super::FrameCacheKey {
+        let search_focused =
+            unsafe { !self.search_hwnd.0.is_null() && GetFocus() == self.search_hwnd };
+        let query_empty =
+            unsafe { self.search_hwnd.0.is_null() || GetWindowTextLengthW(self.search_hwnd) == 0 };
+        super::FrameCacheKey {
+            pixel_w: self.pixel_w,
+            pixel_h: self.pixel_h,
+            scale_bits: self.ui_scale.to_bits(),
+            background: self.core.settings.canvas_background.clone(),
+            background_gen: self.background_generation,
+            all_open: self.core.canvas_all_expanded(),
+            preset: self.core.settings.canvas_preset,
+            layout_menu_open: self.layout_menu_open,
+            scanning: self.scanning || self.deep_rx.is_some(),
+            deep_active: self.deep_progress.is_some(),
+            deep_candidates: self
+                .deep_progress
+                .as_ref()
+                .map(|p| p.candidates)
+                .unwrap_or(0),
+            deep_dir: self
+                .deep_progress
+                .as_ref()
+                .map(|p| p.current_dir.clone())
+                .unwrap_or_default(),
+            status: self.status.clone(),
+            status_error: self.status_error,
+            query_empty,
+            search_focused,
+            animation: self.core.settings.animation,
+            total: self.core.view.total,
+            zoomed: unsafe { IsZoomed(self.hwnd).as_bool() },
+        }
+    }
+
+    fn rebuild_frame_cache(&mut self, key: super::FrameCacheKey) {
+        self.gdip.end();
+        let cache = BackBuffer::new(self.pixel_w, self.pixel_h);
+        self.frame_cache = cache;
+        self.frame_cache_key = Some(key);
+        let Some(back_dc) = self.back.as_ref().map(|b| b.dc) else {
+            return;
+        };
+        let Some(cache_dc) = self.frame_cache.as_ref().map(|b| b.dc) else {
+            return;
+        };
+        self.gdip.begin(cache_dc);
+        self.gdip.set_world_scale(self.ui_scale);
+        let w = self.client_w as f32;
+        let h = self.client_h as f32;
+        // The expensive layer is deliberately neutral. Pointer hover is drawn afterwards in
+        // the live frame, so moving across buttons never reloads or rescales the wallpaper.
+        let hovered = self.hover_action.take();
+        self.draw_backdrop(w, h);
+        self.draw_toolbar_v2(w, h);
+        self.draw_canvas_controls(w);
+        self.draw_status(w, h);
+        self.hover_action = hovered;
+        self.gdip.end();
+        self.gdip.begin(back_dc);
+        self.gdip.set_world_scale(self.ui_scale);
     }
 
     pub(super) fn draw_all(&mut self) {
@@ -108,43 +216,529 @@ impl WinApp {
         // All drawing below is authored in logical pixels; GDI+ maps it to the physical
         // back-buffer. On maximize/fullscreen the entire interface grows together.
         self.gdip.set_world_scale(self.ui_scale);
-        {
-            let g = &mut self.gdip;
-            g.fill_round_rect_vgradient(
+        let live_canvas = self.core.settings.view == ViewMode::Canvas
+            && self.core.settings.canvas_mode == CanvasMode::Life
+            && self.back.is_some();
+        if live_canvas {
+            let key = self.frame_cache_key();
+            let cache_ok = self.frame_cache_key.as_ref() == Some(&key)
+                && self
+                    .frame_cache
+                    .as_ref()
+                    .is_some_and(|b| b.w == self.pixel_w && b.h == self.pixel_h);
+            if !cache_ok {
+                let stage = Instant::now();
+                self.rebuild_frame_cache(key);
+                if let Some(stats) = self.frame_stats.as_mut() {
+                    stats.bg_ns += stage.elapsed().as_nanos();
+                }
+            }
+            let stage = Instant::now();
+            if let (Some(cache), Some(back)) = (self.frame_cache.as_ref(), self.back.as_ref()) {
+                cache.present(back.dc);
+            }
+            self.draw_hover_overlay();
+            self.node_screen.clear();
+            self.outline_hits.clear();
+            self.folder_labels.clear();
+            self.gdip.set_clip_rect(
                 0.0,
-                0.0,
+                self.canvas_view_top(),
                 w,
-                h,
-                0.0,
-                WARM.canvas_top.opaque(),
-                WARM.canvas_bottom.opaque(),
+                (h - STATUS_H - self.canvas_view_top()).max(1.0),
             );
-            // A barely-there warm light bloom replaces the old decorative colour discs.
-            g.fill_round_rect_vgradient(
-                w * 0.18,
-                0.0,
-                w * 0.64,
-                h * 0.2,
-                0.0,
-                WARM.paper.lighten(0.2).argb(42),
-                WARM.paper.argb(0),
-            );
+            self.draw_canvas(w, h);
+            self.gdip.reset_clip();
+            if let Some(stats) = self.frame_stats.as_mut() {
+                stats.canvas_ns += stage.elapsed().as_nanos();
+            }
+            if self.layout_menu_open {
+                self.draw_layout_menu(w, h);
+            }
+            if self.modal.is_some() {
+                self.draw_modal_overlays(w, h);
+            }
+            return;
         }
+        let stage = Instant::now();
+        self.draw_backdrop(w, h);
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.bg_ns += stage.elapsed().as_nanos();
+        }
+        let stage = Instant::now();
         self.node_screen.clear();
         self.outline_hits.clear();
+        self.folder_labels.clear();
         match self.core.settings.view {
             ViewMode::Outline => self.draw_outline(w, h),
             ViewMode::Canvas => self.draw_canvas(w, h),
         }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.canvas_ns += stage.elapsed().as_nanos();
+        }
+        let stage = Instant::now();
         self.draw_toolbar_v2(w, h);
+        self.draw_canvas_controls(w);
         self.draw_status(w, h);
         if let Some(ed) = self.editor.clone() {
             self.draw_editor_backdrop(&ed);
         }
+        if self.layout_menu_open {
+            self.draw_layout_menu(w, h);
+        }
+        if self.modal.is_some() {
+            self.draw_modal_overlays(w, h);
+        }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.chrome_ns += stage.elapsed().as_nanos();
+        }
+    }
+
+    fn draw_modal_overlays(&mut self, w: f32, h: f32) {
+        match self.modal {
+            Some(Modal::CloseConfirm) => self.draw_close_confirm(w, h),
+            Some(Modal::ResetLayout) => self.draw_reset_confirm(w, h),
+            Some(Modal::Settings) => self.draw_settings_overlay(w, h),
+            None => {}
+        }
+    }
+
+    fn draw_settings_overlay(&mut self, w: f32, h: f32) {
+        let (card, close) = self.settings_layout();
+        let auto_on = self.core.settings.auto_update;
+        let status = self.update_status.clone();
+        let g = &mut self.gdip;
+        g.fill_rect(0.0, 0.0, w, h, WARM.root_fill.argb(92));
+        g.round_rect(
+            card.0 + 2.0,
+            card.1 + 10.0,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.shadow.argb(56)),
+            None,
+        );
+        g.round_rect(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.panel.opaque()),
+            Some((WARM.border.argb(235), 1.2)),
+        );
+        g.draw_text_aligned(
+            card.0 + 32.0,
+            card.1 + 22.0,
+            240.0,
+            34.0,
+            "设置",
+            22.0,
+            WARM.ink,
+            255,
+            true,
+            0,
+        );
+        g.draw_text_aligned(
+            card.0 + 32.0,
+            card.1 + 58.0,
+            card.2 - 100.0,
+            22.0,
+            &format!("木笺 · Woodnote  v{}", env!("CARGO_PKG_VERSION")),
+            11.8,
+            WARM.muted,
+            235,
+            false,
+            0,
+        );
+        g.fill_round_rect(
+            close.0,
+            close.1,
+            close.2,
+            close.3,
+            9.0,
+            WARM.panel_alt.opaque(),
+        );
+        g.stroke_round_rect(
+            close.0 + 0.5,
+            close.1 + 0.5,
+            close.2 - 1.0,
+            close.3 - 1.0,
+            8.5,
+            WARM.border.argb(210),
+            1.0,
+        );
+        let cx = close.0 + close.2 * 0.5;
+        let cy = close.1 + close.3 * 0.5;
+        g.draw_line(
+            cx - 5.0,
+            cy - 5.0,
+            cx + 5.0,
+            cy + 5.0,
+            WARM.ink_soft.argb(235),
+            1.7,
+        );
+        g.draw_line(
+            cx + 5.0,
+            cy - 5.0,
+            cx - 5.0,
+            cy + 5.0,
+            WARM.ink_soft.argb(235),
+            1.7,
+        );
+
+        let row = (card.0 + 32.0, card.1 + 102.0, card.2 - 64.0, 48.0);
+        g.fill_round_rect(
+            row.0,
+            row.1,
+            row.2,
+            row.3,
+            12.0,
+            if auto_on {
+                WARM.accent.argb(20)
+            } else {
+                WARM.panel_alt.argb(190)
+            },
+        );
+        g.stroke_round_rect(
+            row.0 + 0.5,
+            row.1 + 0.5,
+            row.2 - 1.0,
+            row.3 - 1.0,
+            11.5,
+            if auto_on {
+                WARM.accent.argb(125)
+            } else {
+                WARM.border.argb(190)
+            },
+            1.0,
+        );
+        let bx = row.0 + 16.0;
+        let by = row.1 + 13.0;
+        g.fill_round_rect(
+            bx,
+            by,
+            22.0,
+            22.0,
+            6.0,
+            if auto_on {
+                WARM.accent.opaque()
+            } else {
+                WARM.paper.opaque()
+            },
+        );
+        g.stroke_round_rect(
+            bx + 0.5,
+            by + 0.5,
+            21.0,
+            21.0,
+            5.5,
+            if auto_on {
+                WARM.accent
+            } else {
+                WARM.border_strong
+            }
+            .argb(230),
+            1.2,
+        );
+        if auto_on {
+            g.draw_line(
+                bx + 5.0,
+                by + 11.5,
+                bx + 9.5,
+                by + 16.0,
+                WARM.on_accent.argb(255),
+                2.0,
+            );
+            g.draw_line(
+                bx + 9.5,
+                by + 16.0,
+                bx + 17.5,
+                by + 6.5,
+                WARM.on_accent.argb(255),
+                2.0,
+            );
+        }
+        g.draw_text_aligned(
+            row.0 + 50.0,
+            row.1,
+            row.2 - 60.0,
+            row.3,
+            "自动更新",
+            15.0,
+            WARM.ink,
+            255,
+            true,
+            0,
+        );
+        let status_color = if status.contains("失败") || status.contains("无法") {
+            WARM.danger
+        } else {
+            WARM.ink_soft
+        };
+        g.draw_text_aligned(
+            card.0 + 36.0,
+            card.1 + 164.0,
+            card.2 - 72.0,
+            24.0,
+            &format!("状态：{status}"),
+            12.2,
+            status_color,
+            240,
+            false,
+            0,
+        );
+        g.draw_text_aligned(
+            card.0 + 36.0,
+            card.1 + 204.0,
+            card.2 - 72.0,
+            22.0,
+            "启动后立即检查一次，之后每 5 分钟在后台检查。",
+            12.0,
+            WARM.ink_soft,
+            235,
+            false,
+            0,
+        );
+        g.draw_text_aligned(
+            card.0 + 36.0,
+            card.1 + 229.0,
+            card.2 - 72.0,
+            22.0,
+            "先试 GitHub，10 秒连不上再试 Gitee；下载后校验签名。",
+            12.0,
+            WARM.ink_soft,
+            235,
+            false,
+            0,
+        );
+    }
+
+    fn draw_close_confirm(&mut self, w: f32, h: f32) {
+        let (card, cancel, confirm) = self.close_confirm_layout();
+        let g = &mut self.gdip;
+        g.fill_rect(0.0, 0.0, w, h, WARM.root_fill.argb(104));
+        g.round_rect(
+            card.0 + 2.0,
+            card.1 + 10.0,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.shadow.argb(60)),
+            None,
+        );
+        g.round_rect(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.panel.opaque()),
+            Some((WARM.border.argb(235), 1.2)),
+        );
+        g.draw_text_aligned(
+            card.0 + 32.0,
+            card.1 + 26.0,
+            card.2 - 64.0,
+            34.0,
+            "关闭木笺？",
+            21.0,
+            WARM.ink,
+            255,
+            true,
+            0,
+        );
+        g.draw_text_aligned(
+            card.0 + 32.0,
+            card.1 + 74.0,
+            card.2 - 64.0,
+            24.0,
+            "备注、改名、布局和卡片大小都会先保存。",
+            12.6,
+            WARM.ink_soft,
+            240,
+            false,
+            0,
+        );
+        g.draw_text_aligned(
+            card.0 + 32.0,
+            card.1 + 100.0,
+            card.2 - 64.0,
+            24.0,
+            "确定要退出吗？",
+            12.6,
+            WARM.ink_soft,
+            240,
+            false,
+            0,
+        );
+        g.fill_round_rect(
+            cancel.0,
+            cancel.1,
+            cancel.2,
+            cancel.3,
+            10.0,
+            WARM.panel_alt.opaque(),
+        );
+        g.stroke_round_rect(
+            cancel.0 + 0.5,
+            cancel.1 + 0.5,
+            cancel.2 - 1.0,
+            cancel.3 - 1.0,
+            9.5,
+            WARM.border.argb(220),
+            1.0,
+        );
+        g.draw_text_aligned(
+            cancel.0,
+            cancel.1,
+            cancel.2,
+            cancel.3,
+            "取消",
+            13.0,
+            WARM.ink_soft,
+            255,
+            false,
+            1,
+        );
+        g.fill_round_rect(
+            confirm.0,
+            confirm.1,
+            confirm.2,
+            confirm.3,
+            10.0,
+            WARM.accent.opaque(),
+        );
+        g.draw_text_aligned(
+            confirm.0,
+            confirm.1,
+            confirm.2,
+            confirm.3,
+            "关闭木笺",
+            13.0,
+            WARM.on_accent,
+            255,
+            true,
+            1,
+        );
+    }
+
+    fn draw_reset_confirm(&mut self, w: f32, h: f32) {
+        let (card, cancel, confirm) = self.reset_layout_layout();
+        let name = self.core.settings.canvas_preset.name();
+        let g = &mut self.gdip;
+        g.fill_rect(0.0, 0.0, w, h, WARM.root_fill.argb(104));
+        g.round_rect(
+            card.0 + 2.0,
+            card.1 + 10.0,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.shadow.argb(60)),
+            None,
+        );
+        g.round_rect(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.panel.opaque()),
+            Some((WARM.border.argb(235), 1.2)),
+        );
+        g.draw_text_aligned(
+            card.0 + 32.0,
+            card.1 + 26.0,
+            card.2 - 64.0,
+            34.0,
+            "重置当前布局？",
+            21.0,
+            WARM.ink,
+            255,
+            true,
+            0,
+        );
+        for (line, text) in [
+            (74.0, format!("只清除「{name}」的手工位置。")),
+            (
+                102.0,
+                "这个布局会恢复初始自动排列；卡片大小、分类和备注不变。".to_string(),
+            ),
+            (130.0, "其他布局的手工位置全部保留。".to_string()),
+        ] {
+            g.draw_text_aligned(
+                card.0 + 32.0,
+                card.1 + line,
+                card.2 - 64.0,
+                24.0,
+                &text,
+                12.6,
+                WARM.ink_soft,
+                240,
+                false,
+                0,
+            );
+        }
+        g.fill_round_rect(
+            cancel.0,
+            cancel.1,
+            cancel.2,
+            cancel.3,
+            10.0,
+            WARM.panel_alt.opaque(),
+        );
+        g.stroke_round_rect(
+            cancel.0 + 0.5,
+            cancel.1 + 0.5,
+            cancel.2 - 1.0,
+            cancel.3 - 1.0,
+            9.5,
+            WARM.border.argb(220),
+            1.0,
+        );
+        g.draw_text_aligned(
+            cancel.0,
+            cancel.1,
+            cancel.2,
+            cancel.3,
+            "取消",
+            13.0,
+            WARM.ink_soft,
+            255,
+            false,
+            1,
+        );
+        g.fill_round_rect(
+            confirm.0,
+            confirm.1,
+            confirm.2,
+            confirm.3,
+            10.0,
+            WARM.accent.opaque(),
+        );
+        g.draw_text_aligned(
+            confirm.0,
+            confirm.1,
+            confirm.2,
+            confirm.3,
+            "确认重置",
+            13.0,
+            WARM.on_accent,
+            255,
+            true,
+            1,
+        );
     }
 
     // ------------------------------------------------------------------ outline view
     fn draw_outline(&mut self, w: f32, h: f32) {
+        let editing_folder = match &self.editor {
+            Some(ed) => match &ed.kind {
+                EditorKind::RenameFolder(id) => Some(id.clone()),
+                _ => None,
+            },
+            None => None,
+        };
         let g = &mut self.gdip;
         let panel_y = 72.0;
         let panel_w = (w - 48.0).clamp(100.0, 960.0);
@@ -334,18 +928,30 @@ impl WinApp {
                         g.fill_ellipse(x0 + 15.0, cy - 4.2, 8.4, 8.4, bcol.argb(238));
                         let lx = x0 + 31.0;
                         let dark = if row.hidden_item { 130 } else { 255 };
-                        g.draw_text_aligned(
-                            lx,
-                            top,
-                            right_limit - lx,
-                            rh,
-                            &row.label,
-                            15.0,
-                            WARM.ink,
-                            dark,
-                            true,
-                            0,
+                        self.folder_labels.insert(
+                            row.key.clone(),
+                            LabelLayout {
+                                x: lx,
+                                y: top,
+                                w: (right_limit - lx).max(40.0),
+                                h: rh,
+                                font_px: 15.0,
+                            },
                         );
+                        if editing_folder.as_deref() != Some(row.key.as_str()) {
+                            g.draw_text_aligned(
+                                lx,
+                                top,
+                                right_limit - lx,
+                                rh,
+                                &row.label,
+                                15.0,
+                                WARM.ink,
+                                dark,
+                                true,
+                                0,
+                            );
+                        }
                         let lw = g.measure_text(&row.label, 15.0, true);
                         let badge = format!("{}", row.count);
                         let bw = g.measure_text(&badge, 11.5, true) + 18.0;
@@ -564,10 +1170,17 @@ impl WinApp {
 
     // ------------------------------------------------------------------ canvas view
     fn draw_canvas(&mut self, w: f32, h: f32) {
+        let editing_folder = match &self.editor {
+            Some(ed) => match &ed.kind {
+                EditorKind::RenameFolder(id) => Some(id.clone()),
+                _ => None,
+            },
+            None => None,
+        };
         let camx = self.core.camera.x;
         let camy = self.core.camera.y;
-        let z = self.core.camera.zoom.max(0.05);
-        let view_top = 66.0;
+        let z = self.core.camera.zoom.max(0.02);
+        let view_top = self.canvas_view_top();
         let view_bottom = h - STATUS_H;
         let paint_order = self.visual_order();
         let g = &mut self.gdip;
@@ -600,6 +1213,8 @@ impl WinApp {
         let jelly_active =
             jelly_ref.map(|j| j.is_active()).unwrap_or(false) && self.core.settings.animation;
         let to_screen = |p: Vec2| -> (f32, f32) { (p.x * z + camx, p.y * z + camy) };
+        let mut world_pts: Vec<Vec2> = Vec::with_capacity(12);
+        let mut screen_pts: Vec<(f32, f32)> = Vec::with_capacity(12);
         for (i, e) in self.core.layout.edges.iter().enumerate() {
             if let Some(j) = jelly_ref {
                 if !j.node_visible(&e.from) || !j.node_visible(&e.to) {
@@ -675,15 +1290,15 @@ impl WinApp {
             let use_jelly_curve = jelly_active && (dragging.is_none() || related);
             if use_jelly_curve {
                 if let Some(j) = jelly_ref {
-                    let pts_world = j.edge_points(i);
-                    if pts_world.len() >= 2 {
-                        let pts: Vec<(f32, f32)> =
-                            pts_world.iter().map(|&p| to_screen(p)).collect();
+                    j.edge_points_into(i, &mut world_pts);
+                    if world_pts.len() >= 2 {
+                        screen_pts.clear();
+                        screen_pts.extend(world_pts.iter().map(|&p| to_screen(p)));
                         if glow {
-                            g.draw_soft_chain(&pts, col.argb(26), width + 3.0);
+                            g.draw_soft_chain(&screen_pts, col.argb(26), width + 3.0);
                         }
                         g.draw_soft_chain(
-                            &pts,
+                            &screen_pts,
                             col.argb(alpha),
                             if glow { width + 0.35 } else { width },
                         );
@@ -698,10 +1313,7 @@ impl WinApp {
             g.draw_bezier(p[0], p[1], p[2], p[3], col.argb(alpha), width);
         }
 
-        // Nodes.
-        let mut boxes: HashMap<String, (f32, f32, f32, f32)> =
-            HashMap::with_capacity(self.core.layout.nodes.len());
-        // Paint selected / hovered nodes last so a hand-placed node can never be hidden beneath a sibling.
+        // Nodes. Paint selected / hovered nodes last so a hand-placed node can never be hidden beneath a sibling.
         for ni in paint_order {
             let n = &self.core.layout.nodes[ni];
             let (wx, wy) = if let Some(j) = self.core.jelly.as_ref() {
@@ -716,7 +1328,6 @@ impl WinApp {
             let sy = wy * z + camy;
             let sw = n.w * z;
             let sh = n.h * z;
-            boxes.insert(n.key.clone(), (sx, sy, sw, sh));
             if sx + sw < -40.0
                 || sx > w + 40.0
                 || sy + sh < view_top - 30.0
@@ -729,7 +1340,8 @@ impl WinApp {
                 n.key.clone(),
                 (sx - pad, sy - pad, sw + pad * 2.0, sh + pad * 2.0),
             );
-            let hovered = self.hover_key.as_deref() == Some(n.key.as_str());
+            let editing_this = editing_folder.as_deref() == Some(n.key.as_str());
+            let hovered = !editing_this && self.hover_key.as_deref() == Some(n.key.as_str());
             let selected = self.selected.as_deref() == Some(n.key.as_str());
             let target_here = self
                 .drag
@@ -926,18 +1538,20 @@ impl WinApp {
                         let name = self.core.folders.name_of(&n.key).to_string();
                         let fs = (15.0 * z).clamp(8.0, 22.0);
                         let lx = sx + 34.0 * z;
-                        g.draw_text_aligned(
-                            lx,
-                            sy,
-                            sw - 88.0 * z,
-                            sh,
-                            &name,
-                            fs,
-                            WARM.ink,
-                            255,
-                            true,
-                            0,
+                        let lw = (sw - 88.0 * z).max(24.0);
+                        self.folder_labels.insert(
+                            n.key.clone(),
+                            LabelLayout {
+                                x: lx,
+                                y: sy,
+                                w: lw,
+                                h: sh,
+                                font_px: fs,
+                            },
                         );
+                        if !editing_this {
+                            g.draw_text_aligned(lx, sy, lw, sh, &name, fs, WARM.ink, 255, true, 0);
+                        }
                         // Count badge.
                         let count = self.core.view.count_of(&n.key);
                         let badge = format!("{count}");
@@ -1015,18 +1629,21 @@ impl WinApp {
                         }
                     } else if z > 0.18 {
                         let name = self.core.folders.name_of(&n.key);
-                        g.draw_text_aligned(
-                            sx + 16.0 * z,
-                            sy,
-                            sw - 24.0 * z,
-                            sh,
-                            name,
-                            9.8,
-                            deep,
-                            255,
-                            true,
-                            0,
+                        let lx = sx + 16.0 * z;
+                        let lw = (sw - 24.0 * z).max(24.0);
+                        self.folder_labels.insert(
+                            n.key.clone(),
+                            LabelLayout {
+                                x: lx,
+                                y: sy,
+                                w: lw,
+                                h: sh,
+                                font_px: 9.8,
+                            },
                         );
+                        if !editing_this {
+                            g.draw_text_aligned(lx, sy, lw, sh, name, 9.8, deep, 255, true, 0);
+                        }
                     }
                 }
                 LayoutKind::App => {
@@ -1137,8 +1754,35 @@ impl WinApp {
             }
         }
 
-        // Edit mode: only draw alignment guides that were actually matched to another node.
+        // Edit mode: selected cards expose a corner handle for resizing; guides only appear on a match.
         if self.core.settings.canvas_mode == CanvasMode::Edit {
+            if let Some(key) = self.selected.as_deref() {
+                if let Some(n) = self.core.layout.node(key) {
+                    if n.kind != LayoutKind::Root {
+                        let hs = if self.resize.is_some() { 15.0 } else { 12.0 };
+                        let hx = (n.x + n.w) * z + camx - hs * 0.5;
+                        let hy = (n.y + n.h) * z + camy - hs * 0.5;
+                        g.fill_round_rect(hx, hy, hs, hs, 4.0, WARM.accent.opaque());
+                        g.stroke_round_rect(
+                            hx + 0.5,
+                            hy + 0.5,
+                            hs - 1.0,
+                            hs - 1.0,
+                            3.5,
+                            WARM.paper.opaque(),
+                            1.4,
+                        );
+                        g.draw_line(
+                            hx + hs * 0.32,
+                            hy + hs * 0.68,
+                            hx + hs * 0.68,
+                            hy + hs * 0.32,
+                            WARM.on_accent.argb(230),
+                            1.3,
+                        );
+                    }
+                }
+            }
             if let Some(d) = &self.drag {
                 if d.domain == DragDomain::Canvas && d.active {
                     let gap = self
@@ -1924,7 +2568,8 @@ impl WinApp {
         }
 
         // Right-side actions.
-        let btn_labels = [
+        let mut actions = vec![Action::NewFolder, Action::Refresh, Action::DeepScan];
+        let mut btn_labels = vec![
             "+ 新建".to_string(),
             if self.scanning {
                 "刷新中…".into()
@@ -1936,30 +2581,25 @@ impl WinApp {
             } else {
                 "全盘深挖".into()
             },
-            "更多".to_string(),
         ];
-        let actions = [
-            Action::NewFolder,
-            Action::Refresh,
-            Action::DeepScan,
-            Action::More,
-        ];
+        actions.push(Action::More);
+        btn_labels.push("更多".into());
         let fs_btn = 12.6;
-        let mut bwid = [0.0f32; 4];
-        for i in 0..4 {
-            let bold = i == 0;
-            bwid[i] = g.measure_text(&btn_labels[i], fs_btn, bold)
-                + if i == 3 {
-                    38.0
-                } else if i == 0 {
-                    28.0
-                } else {
-                    22.0
-                };
+        let mut bwid: Vec<f32> = Vec::with_capacity(actions.len());
+        for (i, &action) in actions.iter().enumerate() {
+            bwid.push(
+                g.measure_text(&btn_labels[i], fs_btn, action == Action::NewFolder)
+                    + match action {
+                        Action::More => 38.0,
+                        Action::NewFolder => 28.0,
+                        _ => 22.0,
+                    },
+            );
         }
         let gap = 4.0;
-        let total_buttons = bwid.iter().sum::<f32>() + gap * 3.0;
-        let buttons_start = bx + bw - 12.0 - total_buttons;
+        let total_buttons = bwid.iter().sum::<f32>() + gap * (actions.len() - 1) as f32;
+        let window_controls_w = 104.0;
+        let buttons_start = bx + bw - 12.0 - window_controls_w - total_buttons;
 
         // Search: flat warm inset, not a pill-within-a-pill.
         let search_x = x;
@@ -2039,7 +2679,7 @@ impl WinApp {
         }
 
         let mut bx_btn = buttons_start;
-        for i in 0..4 {
+        for i in 0..actions.len() {
             let action = actions[i];
             let hovered = self.hover_action == Some(action);
             let rect = (bx_btn, inner_y, bwid[i], inner_h);
@@ -2136,7 +2776,600 @@ impl WinApp {
             });
             bx_btn += bwid[i] + gap;
         }
+        let zoomed = unsafe { IsZoomed(self.hwnd).as_bool() };
+        let wx0 = bx + bw - 12.0 - 98.0;
+        let wy = inner_y + 1.0;
+        let wh = 30.0;
+        for (i, action) in [
+            Action::TitleMinimize,
+            Action::TitleMaximize,
+            Action::TitleClose,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let wx = wx0 + i as f32 * 34.0;
+            let hot = self.hover_action == Some(action);
+            let is_close = action == Action::TitleClose;
+            let fill = if is_close && hot {
+                WARM.danger.argb(34)
+            } else if hot {
+                WARM.panel_alt.argb(230)
+            } else {
+                WARM.paper.argb(150)
+            };
+            g.fill_round_rect(wx, wy, 30.0, wh, 8.0, fill);
+            g.stroke_round_rect(
+                wx + 0.5,
+                wy + 0.5,
+                29.0,
+                wh - 1.0,
+                7.5,
+                if is_close && hot {
+                    WARM.danger.argb(185)
+                } else {
+                    WARM.border.argb(190)
+                },
+                1.0,
+            );
+            let cx = wx + 15.0;
+            let cy = wy + wh * 0.5;
+            let icon = if is_close && hot {
+                WARM.danger
+            } else {
+                WARM.ink_soft
+            };
+            match action {
+                Action::TitleMinimize => {
+                    g.draw_line(cx - 5.0, cy, cx + 5.0, cy, icon.argb(235), 1.5);
+                }
+                Action::TitleMaximize => {
+                    if zoomed {
+                        g.stroke_round_rect(cx - 3.5, cy - 5.0, 8.5, 8.5, 1.5, icon.argb(230), 1.3);
+                        g.draw_line(cx - 5.0, cy - 3.5, cx - 5.0, cy + 3.5, icon.argb(230), 1.3);
+                        g.draw_line(cx - 5.0, cy - 3.5, cx + 2.5, cy - 3.5, icon.argb(230), 1.3);
+                        g.draw_line(cx - 5.0, cy + 3.5, cx + 3.5, cy + 3.5, icon.argb(230), 1.3);
+                        g.draw_line(cx + 3.5, cy - 3.0, cx + 3.5, cy + 3.5, icon.argb(230), 1.3);
+                    } else {
+                        g.stroke_round_rect(
+                            cx - 5.0,
+                            cy - 5.0,
+                            10.0,
+                            10.0,
+                            1.8,
+                            icon.argb(230),
+                            1.4,
+                        );
+                    }
+                }
+                Action::TitleClose => {
+                    g.draw_line(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, icon.argb(240), 1.7);
+                    g.draw_line(cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, icon.argb(240), 1.7);
+                }
+                _ => {}
+            }
+            hits.push(HitRegion {
+                x: wx,
+                y: wy,
+                w: 30.0,
+                h: wh,
+                action,
+            });
+        }
         self.toolbar_hits = hits;
+    }
+
+    fn draw_canvas_controls(&mut self, w: f32) {
+        if !self.canvas_controls_visible() {
+            return;
+        }
+        let all_open = self.core.canvas_all_expanded();
+        let preset = self.core.settings.canvas_preset;
+        let hovered = self.hover_action;
+        let g = &mut self.gdip;
+        let bx = BAR_X;
+        let by = 70.0;
+        let bw = (w - 32.0).max(120.0);
+        let bh = 34.0;
+        g.fill_round_rect(bx + 1.0, by + 3.0, bw - 2.0, bh, 12.0, WARM.shadow.argb(12));
+        g.fill_round_rect(bx, by, bw, bh, 12.0, WARM.panel.argb(246));
+        g.stroke_round_rect(
+            bx + 0.5,
+            by + 0.5,
+            bw - 1.0,
+            bh - 1.0,
+            11.5,
+            WARM.border.argb(190),
+            1.0,
+        );
+        let mut hits = Vec::new();
+        let mut x = bx + 10.0;
+        let toggle_w = 160.0;
+        let toggle = (x, by + 4.0, toggle_w, bh - 8.0);
+        let hot = matches!(
+            hovered,
+            Some(Action::GatherBranches | Action::ExpandBranches)
+        );
+        g.fill_round_rect(
+            toggle.0,
+            toggle.1,
+            toggle.2,
+            toggle.3,
+            9.0,
+            WARM.panel_alt.opaque(),
+        );
+        g.stroke_round_rect(
+            toggle.0 + 0.5,
+            toggle.1 + 0.5,
+            toggle.2 - 1.0,
+            toggle.3 - 1.0,
+            8.5,
+            if hot {
+                WARM.accent.argb(190)
+            } else {
+                WARM.border.argb(210)
+            },
+            1.0,
+        );
+        let half = (toggle.2 - 6.0) * 0.5;
+        let thumb_x = if all_open {
+            toggle.0 + 3.0 + half
+        } else {
+            toggle.0 + 3.0
+        };
+        g.fill_round_rect(
+            thumb_x,
+            toggle.1 + 3.0,
+            half,
+            toggle.3 - 6.0,
+            7.0,
+            WARM.accent.opaque(),
+        );
+        g.draw_text_aligned(
+            toggle.0 + 3.0,
+            toggle.1,
+            half,
+            toggle.3,
+            "合枝",
+            12.4,
+            if all_open {
+                WARM.ink_soft
+            } else {
+                WARM.on_accent
+            },
+            245,
+            !all_open,
+            1,
+        );
+        g.draw_text_aligned(
+            toggle.0 + 3.0 + half,
+            toggle.1,
+            half,
+            toggle.3,
+            "开枝",
+            12.4,
+            if all_open {
+                WARM.on_accent
+            } else {
+                WARM.ink_soft
+            },
+            245,
+            all_open,
+            1,
+        );
+        hits.push(HitRegion {
+            x: toggle.0,
+            y: toggle.1,
+            w: half,
+            h: toggle.3,
+            action: Action::GatherBranches,
+        });
+        hits.push(HitRegion {
+            x: toggle.0 + half,
+            y: toggle.1,
+            w: half,
+            h: toggle.3,
+            action: Action::ExpandBranches,
+        });
+        self.branch_slider_rect = toggle;
+        x += toggle_w + 14.0;
+        g.draw_text_aligned(
+            x,
+            by + 4.0,
+            34.0,
+            bh - 8.0,
+            "布局",
+            11.8,
+            WARM.muted,
+            235,
+            false,
+            0,
+        );
+        x += 38.0;
+        let short = match (preset.direction, preset.style) {
+            (CanvasDirection::Center, CanvasStyle::Tidy) => "中心 · 整齐",
+            (CanvasDirection::Center, CanvasStyle::Repel) => "中心 · 互斥",
+            (CanvasDirection::Left, CanvasStyle::Tidy) => "向左 · 整齐",
+            (CanvasDirection::Left, CanvasStyle::Repel) => "向左 · 互斥",
+            (CanvasDirection::Right, CanvasStyle::Tidy) => "向右 · 整齐",
+            (CanvasDirection::Right, CanvasStyle::Repel) => "向右 · 互斥",
+        };
+        let button_w = g.measure_text(short, 12.2, true) + 48.0;
+        let button = (x, by + 4.0, button_w, bh - 8.0);
+        let menu_hot = hovered == Some(Action::ToggleLayoutMenu) || self.layout_menu_open;
+        g.fill_round_rect(
+            button.0,
+            button.1,
+            button.2,
+            button.3,
+            8.0,
+            if menu_hot {
+                WARM.accent.argb(28)
+            } else {
+                WARM.panel_alt.argb(190)
+            },
+        );
+        g.stroke_round_rect(
+            button.0 + 0.5,
+            button.1 + 0.5,
+            button.2 - 1.0,
+            button.3 - 1.0,
+            7.5,
+            if menu_hot {
+                WARM.accent.argb(190)
+            } else {
+                WARM.border.argb(205)
+            },
+            1.0,
+        );
+        g.draw_text_aligned(
+            button.0 + 12.0,
+            button.1,
+            button.2 - 36.0,
+            button.3,
+            short,
+            12.2,
+            WARM.accent,
+            245,
+            true,
+            0,
+        );
+        let ax = button.0 + button.2 - 18.0;
+        let ay = button.1 + button.3 * 0.5;
+        g.draw_line(ax - 4.0, ay - 2.0, ax, ay + 2.0, WARM.accent.argb(230), 1.5);
+        g.draw_line(ax, ay + 2.0, ax + 4.0, ay - 2.0, WARM.accent.argb(230), 1.5);
+        self.layout_button_rect = button;
+        hits.push(HitRegion {
+            x: button.0,
+            y: button.1,
+            w: button.2,
+            h: button.3,
+            action: Action::ToggleLayoutMenu,
+        });
+        self.toolbar_hits.extend(hits);
+    }
+
+    fn draw_hover_overlay(&mut self) {
+        let Some(action) = self.hover_action else {
+            return;
+        };
+        if !self.toolbar_hits.iter().any(|h| h.action == action) {
+            return;
+        }
+        if matches!(action, Action::GatherBranches | Action::ExpandBranches) {
+            let (x, y, w, h) = self.branch_slider_rect;
+            if w > 0.0 {
+                self.gdip.fill_round_rect(
+                    x + 1.0,
+                    y + 1.0,
+                    w - 2.0,
+                    h - 2.0,
+                    8.0,
+                    WARM.accent.argb(16),
+                );
+            }
+            return;
+        }
+        let Some(hit) = self.toolbar_hits.iter().find(|h| h.action == action) else {
+            return;
+        };
+        let color = if action == Action::TitleClose {
+            WARM.danger.argb(38)
+        } else {
+            WARM.ink.argb(19)
+        };
+        self.gdip.fill_round_rect(
+            hit.x + 1.0,
+            hit.y + 1.0,
+            (hit.w - 2.0).max(1.0),
+            (hit.h - 2.0).max(1.0),
+            8.0,
+            color,
+        );
+    }
+
+    fn draw_layout_menu(&mut self, _w: f32, _h: f32) {
+        self.layout_menu_hits.clear();
+        let (ax, ay, aw, ah) = self.layout_button_rect;
+        if aw <= 0.0 {
+            return;
+        }
+        let current = self.core.settings.canvas_preset;
+        let hovered = self.hover_action;
+        let dirs = [
+            CanvasDirection::Center,
+            CanvasDirection::Left,
+            CanvasDirection::Right,
+        ];
+        let menu_w = 164.0;
+        let fly_w = 196.0;
+        let view_w = self.client_w as f32;
+        // Reserve room for both panels as soon as the flyout is open. If there is really not
+        // enough width, the flyout stacks underneath instead of overlapping the parent rows.
+        let side_requires = menu_w + 8.0 + fly_w;
+        let reserved_w = if self.layout_flyout.is_some() && view_w >= side_requires + 20.0 {
+            side_requires
+        } else {
+            menu_w
+        };
+        let menu_x = ax.min((view_w - reserved_w - 12.0).max(8.0));
+        let menu_y = ay + ah + 8.0;
+        let pad = 6.0;
+        let row_h = 36.0;
+        let menu_h = pad * 2.0 + row_h * dirs.len() as f32;
+        let mut hits = Vec::new();
+        {
+            let g = &mut self.gdip;
+            g.round_rect(
+                menu_x + 2.0,
+                menu_y + 8.0,
+                menu_w,
+                menu_h,
+                14.0,
+                Some(WARM.shadow.argb(42)),
+                None,
+            );
+            g.round_rect(
+                menu_x,
+                menu_y,
+                menu_w,
+                menu_h,
+                14.0,
+                Some(WARM.panel.opaque()),
+                Some((WARM.border.argb(235), 1.0)),
+            );
+            for (i, direction) in dirs.iter().enumerate() {
+                let row = (
+                    menu_x + pad,
+                    menu_y + pad + i as f32 * row_h,
+                    menu_w - pad * 2.0,
+                    row_h,
+                );
+                let action = Action::LayoutDirection(*direction);
+                let active = current.direction == *direction;
+                let hot = hovered == Some(action);
+                if active || hot {
+                    g.fill_round_rect(
+                        row.0,
+                        row.1 + 2.0,
+                        row.2,
+                        row.3 - 4.0,
+                        9.0,
+                        if active {
+                            WARM.accent.argb(25)
+                        } else {
+                            WARM.panel_alt.argb(215)
+                        },
+                    );
+                }
+                g.draw_text_aligned(
+                    row.0 + 14.0,
+                    row.1,
+                    row.2 - 46.0,
+                    row.3,
+                    direction.label(),
+                    12.8,
+                    if active { WARM.accent } else { WARM.ink_soft },
+                    246,
+                    active,
+                    0,
+                );
+                let cxk = row.0 + row.2 - 17.0;
+                let cyk = row.1 + row.3 * 0.5;
+                g.draw_line(
+                    cxk - 4.0,
+                    cyk - 2.0,
+                    cxk,
+                    cyk + 2.0,
+                    WARM.muted.argb(220),
+                    1.4,
+                );
+                g.draw_line(
+                    cxk,
+                    cyk + 2.0,
+                    cxk + 4.0,
+                    cyk - 2.0,
+                    WARM.muted.argb(220),
+                    1.4,
+                );
+                hits.push(HitRegion {
+                    x: row.0,
+                    y: row.1,
+                    w: row.2,
+                    h: row.3,
+                    action,
+                });
+            }
+            if let Some(direction) = self.layout_flyout {
+                let active_i = dirs.iter().position(|d| *d == direction).unwrap_or(0);
+                let style_rows = 2.0;
+                let reset_row = 42.0;
+                let fly_h = pad * 2.0 + row_h * style_rows + 9.0 + reset_row;
+                let side_x = menu_x + menu_w + 8.0;
+                let side_by_side = side_x + fly_w <= view_w - 12.0;
+                let fly_x = if side_by_side {
+                    side_x
+                } else {
+                    (menu_x + menu_w - fly_w).min((view_w - fly_w - 8.0).max(8.0))
+                };
+                let aligned_y = (menu_y + pad + active_i as f32 * row_h - pad)
+                    .min((self.client_h as f32 - STATUS_H - fly_h - 8.0).max(menu_y));
+                let fly_y = if side_by_side {
+                    aligned_y
+                } else {
+                    (menu_y + menu_h + 8.0)
+                        .min((self.client_h as f32 - STATUS_H - fly_h - 8.0).max(menu_y))
+                };
+                g.round_rect(
+                    fly_x + 2.0,
+                    fly_y + 8.0,
+                    fly_w,
+                    fly_h,
+                    14.0,
+                    Some(WARM.shadow.argb(42)),
+                    None,
+                );
+                g.round_rect(
+                    fly_x,
+                    fly_y,
+                    fly_w,
+                    fly_h,
+                    14.0,
+                    Some(WARM.panel.opaque()),
+                    Some((WARM.border.argb(235), 1.0)),
+                );
+                for (i, style) in [CanvasStyle::Tidy, CanvasStyle::Repel]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let row = (
+                        fly_x + pad,
+                        fly_y + pad + i as f32 * row_h,
+                        fly_w - pad * 2.0,
+                        row_h,
+                    );
+                    let action = Action::LayoutStyle(style);
+                    let selected = current.direction == direction && current.style == style;
+                    let hot = hovered == Some(action);
+                    if selected || hot {
+                        g.fill_round_rect(
+                            row.0,
+                            row.1 + 2.0,
+                            row.2,
+                            row.3 - 4.0,
+                            9.0,
+                            if selected {
+                                WARM.accent.argb(25)
+                            } else {
+                                WARM.panel_alt.argb(215)
+                            },
+                        );
+                    }
+                    let bx = row.0 + 15.0;
+                    let by = row.1 + row.3 * 0.5 - 7.0;
+                    g.fill_round_rect(
+                        bx,
+                        by,
+                        14.0,
+                        14.0,
+                        4.0,
+                        if selected {
+                            WARM.accent.opaque()
+                        } else {
+                            WARM.paper.opaque()
+                        },
+                    );
+                    if selected {
+                        g.draw_line(
+                            bx + 3.0,
+                            by + 7.0,
+                            bx + 6.0,
+                            by + 10.0,
+                            WARM.on_accent.argb(255),
+                            1.7,
+                        );
+                        g.draw_line(
+                            bx + 6.0,
+                            by + 10.0,
+                            bx + 11.5,
+                            by + 4.0,
+                            WARM.on_accent.argb(255),
+                            1.7,
+                        );
+                    } else {
+                        g.stroke_round_rect(
+                            bx + 0.5,
+                            by + 0.5,
+                            13.0,
+                            13.0,
+                            3.5,
+                            WARM.border_strong.argb(220),
+                            1.0,
+                        );
+                    }
+                    g.draw_text_aligned(
+                        bx + 25.0,
+                        row.1,
+                        row.2 - 44.0,
+                        row.3,
+                        style.label(),
+                        12.6,
+                        if selected { WARM.accent } else { WARM.ink_soft },
+                        246,
+                        selected,
+                        0,
+                    );
+                    hits.push(HitRegion {
+                        x: row.0,
+                        y: row.1,
+                        w: row.2,
+                        h: row.3,
+                        action,
+                    });
+                }
+                let sep_y = fly_y + pad + row_h * style_rows + 4.0;
+                g.draw_line(
+                    fly_x + 12.0,
+                    sep_y,
+                    fly_x + fly_w - 12.0,
+                    sep_y,
+                    WARM.border.argb(200),
+                    1.0,
+                );
+                let reset = (fly_x + pad, sep_y + 5.0, fly_w - pad * 2.0, reset_row - 7.0);
+                let reset_hot = hovered == Some(Action::ResetCurrentLayout);
+                if reset_hot {
+                    g.fill_round_rect(
+                        reset.0,
+                        reset.1,
+                        reset.2,
+                        reset.3,
+                        9.0,
+                        WARM.panel_alt.argb(215),
+                    );
+                }
+                g.draw_text_aligned(
+                    reset.0 + 14.0,
+                    reset.1,
+                    reset.2 - 28.0,
+                    reset.3,
+                    "重置当前布局…",
+                    12.4,
+                    WARM.ink_soft,
+                    240,
+                    false,
+                    0,
+                );
+                hits.push(HitRegion {
+                    x: reset.0,
+                    y: reset.1,
+                    w: reset.2,
+                    h: reset.3,
+                    action: Action::ResetCurrentLayout,
+                });
+            }
+        }
+        self.layout_menu_hits = hits;
     }
 
     // ------------------------------------------------------------------ status bar
@@ -2203,7 +3436,7 @@ impl WinApp {
                     format!(
                         "{} 项 · {}",
                         self.core.view.total,
-                        if self.core.settings.manual_layout {
+                        if self.core.manual_layout() {
                             "手工布局"
                         } else {
                             "自动布局"
@@ -2231,25 +3464,7 @@ impl WinApp {
         let g = &mut self.gdip;
         let (ex, ey, ew, eh) = ed.rect;
         match &ed.kind {
-            EditorKind::RenameFolder(_) => {
-                g.fill_round_rect(
-                    (ex - 3) as f32,
-                    (ey - 3) as f32,
-                    (ew + 6) as f32,
-                    (eh + 6) as f32,
-                    9.0,
-                    WARM.panel.opaque(),
-                );
-                g.stroke_round_rect(
-                    (ex - 3) as f32 + 0.5,
-                    (ey - 3) as f32 + 0.5,
-                    (ew + 5) as f32,
-                    (eh + 5) as f32,
-                    8.5,
-                    WARM.accent.argb(210),
-                    1.5,
-                );
-            }
+            EditorKind::RenameFolder(_) => {}
             EditorKind::EditNotes(id) => {
                 let w = self.client_w as f32;
                 let h = self.client_h as f32;

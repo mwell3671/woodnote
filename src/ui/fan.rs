@@ -8,11 +8,13 @@
 
 use crate::catalog::Catalog;
 use crate::folders::{FolderTree, ROOT};
+use crate::layout::NodeSizes;
+use crate::settings::{CanvasDirection, CanvasPreset, CanvasStyle};
 use crate::view::ViewData;
 
 use super::layout::{
     Layout, LayoutEdge, LayoutKind, LayoutNode, APP_H, APP_W, FOLDER_H, FOLDER_W, FOLDER_W_NESTED,
-    ROOT_H, ROOT_W,
+    GAP_APP, GAP_GROUP, GAP_X, ROOT_H, ROOT_W,
 };
 
 const FAN_HALF_DEG: f32 = 58.0;
@@ -62,6 +64,7 @@ struct FanBuilder<'a> {
     view: &'a ViewData,
     force_expand: bool,
     collapsed: &'a std::collections::HashSet<String>,
+    sizes: &'a NodeSizes,
     nodes: Vec<RadialNode>,
 }
 
@@ -124,12 +127,14 @@ impl FanBuilder<'_> {
     }
 
     fn add_folder(&mut self, id: &str, parent: usize, depth: usize, expanded: bool) -> usize {
-        let w = if depth <= 1 {
+        let default_w = if depth <= 1 {
             FOLDER_W
         } else {
             FOLDER_W_NESTED
         };
-        let hint = self.view.count_of(id).clamp(1, 80) as u32;
+        let (w, h) = self.sizes.get(id).unwrap_or((default_w, FOLDER_H));
+        let count = self.view.count_of(id).max(1) as u32;
+        let hint = count.min(80);
         let idx = self.nodes.len();
         self.nodes.push(RadialNode {
             key: id.to_string(),
@@ -138,12 +143,14 @@ impl FanBuilder<'_> {
             item_index: None,
             color_idx: self.view.color_of(id),
             w,
-            h: FOLDER_H,
+            h,
             depth,
             expanded,
             parent: Some(parent),
             children: Vec::new(),
-            weight: 1,
+            // Sector share follows visible software only; folders are routing containers and
+            // must not gain extra angle just because they are expanded into child folders.
+            weight: count,
             hint,
             angle: 0.0,
             radius: 0.0,
@@ -154,13 +161,7 @@ impl FanBuilder<'_> {
         });
         if expanded {
             let kids = self.collect_children(id, idx);
-            let weight = kids
-                .iter()
-                .map(|&k| self.nodes[k].weight)
-                .sum::<u32>()
-                .max(1);
             self.nodes[idx].children = kids;
-            self.nodes[idx].weight = weight;
         }
         idx
     }
@@ -184,6 +185,10 @@ impl FanBuilder<'_> {
             n.key = item.id.clone();
             n.folder_id = item.folder_id.clone();
             n.color_idx = self.view.color_of(&item.folder_id);
+            if let Some((w, h)) = self.sizes.get(&item.id) {
+                n.w = w;
+                n.h = h;
+            }
             kids.push(child);
         }
         kids
@@ -362,6 +367,255 @@ impl FanBuilder<'_> {
         end
     }
 
+    /// Same-sign soft-body equilibrium: every card repels every other card, while weak
+    /// parent-child springs keep branches connected to the root. Unlike angular sectors, no
+    /// branch owns a wedge, so dense groups push out evenly in every direction instead of
+    /// collecting into piles at two ends. Rectangles then get a final strict non-overlap pass.
+    fn place_center(&mut self) {
+        let n = self.nodes.len();
+        if n <= 1 {
+            return;
+        }
+        let origin = (ROOT_W * 0.5, ROOT_H * 0.5);
+        let mut pos = vec![[origin.0, origin.1]; n];
+        let mut vel = vec![[0.0f32, 0.0f32]; n];
+        for i in 1..n {
+            let p = self.nodes[i].parent.unwrap_or(0);
+            let rest = if p == 0 {
+                TOP_BASE_RADIUS * 0.88
+            } else {
+                DEEP_BASE_RADIUS * 0.9
+            };
+            // Golden-angle seeding makes sibling groups spread around the full circle instead
+            // of starting on top of each other. The force pass below removes the seed pattern.
+            let angle = i as f32 * 2.399_963_2 + self.nodes[i].depth as f32 * 0.55;
+            pos[i] = [
+                pos[p][0] + rest * angle.cos(),
+                pos[p][1] + rest * angle.sin(),
+            ];
+        }
+        const REPULSION: f32 = 165_000.0;
+        const SOFTENING: f32 = 850.0;
+        const SPRING_K: f32 = 0.065;
+        const DT: f32 = 0.062;
+        const DAMPING: f32 = 0.91;
+        for _ in 0..720 {
+            let mut acc = vec![[0.0f32, 0.0f32]; n];
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    let mut dx = pos[j][0] - pos[i][0];
+                    let mut dy = pos[j][1] - pos[i][1];
+                    let mut d2 = dx * dx + dy * dy;
+                    if d2 < 0.01 {
+                        // Deterministic escape from an exact coincidence.
+                        let a = (i * 37 + j * 17) as f32 * 0.618;
+                        dx = a.cos();
+                        dy = a.sin();
+                        d2 = 1.0;
+                    }
+                    let inv = 1.0 / d2.sqrt();
+                    let (ux, uy) = (dx * inv, dy * inv);
+                    let magnitude = REPULSION / (d2 + SOFTENING);
+                    if i != 0 {
+                        acc[i][0] -= ux * magnitude;
+                        acc[i][1] -= uy * magnitude;
+                    }
+                    if j != 0 {
+                        acc[j][0] += ux * magnitude;
+                        acc[j][1] += uy * magnitude;
+                    }
+                }
+            }
+            for i in 1..n {
+                let p = self.nodes[i].parent.unwrap_or(0);
+                let dx = pos[i][0] - pos[p][0];
+                let dy = pos[i][1] - pos[p][1];
+                let dist = (dx * dx + dy * dy).sqrt().max(0.01);
+                let rest = if p == 0 {
+                    TOP_BASE_RADIUS * 0.9
+                } else {
+                    DEEP_BASE_RADIUS * 0.94
+                };
+                let force = SPRING_K * (dist - rest);
+                let (ux, uy) = (dx / dist, dy / dist);
+                acc[i][0] -= ux * force;
+                acc[i][1] -= uy * force;
+                if p != 0 {
+                    acc[p][0] += ux * force * 0.55;
+                    acc[p][1] += uy * force * 0.55;
+                }
+                // A tiny pull toward the home depth keeps runaway chains bounded without
+                // overpowering the pairwise repulsion.
+                let home = TOP_BASE_RADIUS + (self.nodes[i].depth.saturating_sub(1)) as f32 * 290.0;
+                let radial = (pos[i][0] - origin.0).hypot(pos[i][1] - origin.1);
+                let pull = (radial - home) * 0.012;
+                if radial > 0.01 {
+                    acc[i][0] -= (pos[i][0] - origin.0) / radial * pull;
+                    acc[i][1] -= (pos[i][1] - origin.1) / radial * pull;
+                }
+            }
+            for i in 1..n {
+                vel[i][0] = (vel[i][0] + acc[i][0] * DT) * DAMPING;
+                vel[i][1] = (vel[i][1] + acc[i][1] * DT) * DAMPING;
+                let speed = vel[i][0].hypot(vel[i][1]);
+                if speed > 32.0 {
+                    let s = 32.0 / speed;
+                    vel[i][0] *= s;
+                    vel[i][1] *= s;
+                }
+                pos[i][0] += vel[i][0] * DT;
+                pos[i][1] += vel[i][1] * DT;
+            }
+        }
+        // Keep the force equilibrium's direction for every card, then settle inner cards
+        // first and slide an overlapping card outward along its own ray. Earlier cards never
+        // move again, so this is a deterministic one-way packing and cannot cycle.
+        let gap = CARD_GAP;
+        let mut order: Vec<usize> = (1..n).collect();
+        order.sort_by(|&a, &b| {
+            let da = (pos[a][0] - origin.0).powi(2) + (pos[a][1] - origin.1).powi(2);
+            let db = (pos[b][0] - origin.0).powi(2) + (pos[b][1] - origin.1).powi(2);
+            da.total_cmp(&db).then_with(|| a.cmp(&b))
+        });
+        let mut placed: Vec<usize> = vec![0];
+        for i in order {
+            let w = self.nodes[i].w;
+            let h = self.nodes[i].h;
+            let mut cx = pos[i][0];
+            let mut cy = pos[i][1];
+            let mut step = 0usize;
+            loop {
+                let ax = cx - w * 0.5;
+                let ay = cy - h * 0.5;
+                let blocked = placed.iter().any(|&k| {
+                    let b = &self.nodes[k];
+                    let bx = pos[k][0] - b.w * 0.5;
+                    let by = pos[k][1] - b.h * 0.5;
+                    ax < bx + b.w + gap
+                        && ax + w + gap > bx
+                        && ay < by + b.h + gap
+                        && ay + h + gap > by
+                });
+                if !blocked {
+                    break;
+                }
+                let dx = cx - origin.0;
+                let dy = cy - origin.1;
+                let len = (dx * dx + dy * dy).sqrt();
+                let (ux, uy) = if len > 0.5 {
+                    (dx / len, dy / len)
+                } else {
+                    let a = (i as f32 + 1.0) * 2.399_963_2;
+                    (a.cos(), a.sin())
+                };
+                cx += ux * 3.0;
+                cy += uy * 3.0;
+                step += 1;
+                if step > 500_000 {
+                    break;
+                }
+            }
+            pos[i] = [cx, cy];
+            placed.push(i);
+        }
+        for (i, node) in self.nodes.iter_mut().enumerate().skip(1) {
+            node.x = pos[i][0] - node.w * 0.5;
+            node.y = pos[i][1] - node.h * 0.5;
+            node.ray_origin = origin;
+            node.radius = (pos[i][0] - origin.0).hypot(pos[i][1] - origin.1);
+            node.angle = (pos[i][1] - origin.1).atan2(pos[i][0] - origin.0);
+        }
+    }
+
+    fn place_tidy(&mut self, direction: CanvasDirection) {
+        let max_depth = self.nodes.iter().map(|n| n.depth).max().unwrap_or(0);
+        let mut col_w = vec![0.0f32; max_depth + 1];
+        let mut row_h = 0.0f32;
+        for n in &self.nodes {
+            col_w[n.depth] = col_w[n.depth].max(n.w);
+            row_h = row_h.max(n.h);
+        }
+        let mut xs = vec![0.0f32; max_depth + 1];
+        for d in 1..=max_depth {
+            xs[d] = xs[d - 1] + col_w[d - 1] + GAP_X;
+        }
+        let row_step = row_h + GAP_GROUP.max(GAP_APP);
+        let mut next_y = vec![0.0f32; max_depth + 1];
+        for n in &mut self.nodes {
+            n.x = xs[n.depth];
+            n.y = next_y[n.depth];
+            next_y[n.depth] += row_step;
+            n.angle = 0.0;
+            n.radius = 0.0;
+            n.ray_origin = (n.x + n.w * 0.5, n.y + n.h * 0.5);
+        }
+        if direction == CanvasDirection::Left {
+            for n in &mut self.nodes {
+                n.x = ROOT_W - n.x - n.w;
+            }
+        }
+    }
+
+    /// Centre tidy: every branch owns a full-circle sector proportional to its visible card
+    /// count. All cards at one depth share a ring radius; radii grow until no rectangles touch,
+    /// so dense branches claim more arc without hiding any card.
+    fn place_center_tidy(&mut self) {
+        let n = self.nodes.len();
+        if n <= 1 {
+            return;
+        }
+        let origin = (ROOT_W * 0.5, ROOT_H * 0.5);
+        let start = -std::f32::consts::FRAC_PI_2;
+        self.assign_angles(0, start, start + std::f32::consts::TAU);
+        let max_depth = self
+            .nodes
+            .iter()
+            .map(|node| node.depth)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let base: Vec<f32> = (0..=max_depth)
+            .map(|depth| {
+                if depth == 0 {
+                    0.0
+                } else {
+                    TOP_BASE_RADIUS + (depth - 1) as f32 * DEEP_RING_STEP
+                }
+            })
+            .collect();
+        let mut scale = 1.0f32;
+        for _ in 0..400 {
+            for (i, node) in self.nodes.iter_mut().enumerate() {
+                if i == 0 {
+                    node.x = 0.0;
+                    node.y = 0.0;
+                    node.radius = 0.0;
+                    node.ray_origin = origin;
+                    continue;
+                }
+                let radius = base[node.depth] * scale;
+                let (sin, cos) = node.angle.sin_cos();
+                node.x = origin.0 + radius * cos - node.w * 0.5;
+                node.y = origin.1 + radius * sin - node.h * 0.5;
+                node.radius = radius;
+                node.ray_origin = origin;
+            }
+            let mut clear = true;
+            'pair: for i in 0..n {
+                for j in (i + 1)..n {
+                    if rects_collide(&self.nodes[i], &self.nodes[j], CARD_GAP) {
+                        clear = false;
+                        break 'pair;
+                    }
+                }
+            }
+            if clear {
+                return;
+            }
+            scale *= 1.06;
+        }
+    }
+
     fn into_layout(self) -> Layout {
         let mut out = Layout {
             nodes: Vec::with_capacity(self.nodes.len()),
@@ -410,22 +664,53 @@ pub(super) fn compute_fan_layout(
     tree: &FolderTree,
     view: &ViewData,
     collapsed: &std::collections::HashSet<String>,
+    preset: CanvasPreset,
+    sizes: &NodeSizes,
 ) -> Layout {
     let mut b = FanBuilder {
         catalog,
         view,
         force_expand: view.query_active,
         collapsed,
+        sizes,
         nodes: Vec::new(),
     };
     b.add_root();
     let kids = b.collect_children(ROOT, 0);
     b.nodes[0].children = kids;
     b.assign_subtree_ranges(0);
-    let half = FAN_HALF_DEG.to_radians();
-    b.assign_angles(0, -half, half);
-    b.place_radii(0);
-    b.relax_overlaps();
     let _ = tree;
-    b.into_layout()
+    match (preset.direction, preset.style) {
+        (CanvasDirection::Right | CanvasDirection::Left, CanvasStyle::Repel) => {
+            let half = FAN_HALF_DEG.to_radians();
+            b.assign_angles(0, -half, half);
+            b.place_radii(0);
+            b.relax_overlaps();
+            let mut out = b.into_layout();
+            if preset.direction == CanvasDirection::Left {
+                for n in &mut out.nodes {
+                    n.x = ROOT_W - n.x - n.w;
+                }
+                out.min_x = f32::INFINITY;
+                out.max_x = f32::NEG_INFINITY;
+                for n in &out.nodes {
+                    out.min_x = out.min_x.min(n.x);
+                    out.max_x = out.max_x.max(n.x + n.w);
+                }
+            }
+            out
+        }
+        (CanvasDirection::Right | CanvasDirection::Left, CanvasStyle::Tidy) => {
+            b.place_tidy(preset.direction);
+            b.into_layout()
+        }
+        (CanvasDirection::Center, CanvasStyle::Repel) => {
+            b.place_center();
+            b.into_layout()
+        }
+        (CanvasDirection::Center, CanvasStyle::Tidy) => {
+            b.place_center_tidy();
+            b.into_layout()
+        }
+    }
 }

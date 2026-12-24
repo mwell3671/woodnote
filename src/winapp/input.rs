@@ -2,25 +2,31 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{DeleteObject, ScreenToClient, HGDIOBJ};
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 use windows::Win32::UI::Controls::EM_SETSEL;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN, VK_E,
-    VK_ESCAPE, VK_F, VK_F2, VK_F5, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2, VK_F5, VK_MENU, VK_RETURN,
+    VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use woodnote::folders::{FolderTree, F_INBOX, F_SYSTEM, ROOT};
+use woodnote::layout::resize_dimensions;
 use woodnote::model::ItemKind;
-use woodnote::settings::{CanvasMode, ViewMode};
+use woodnote::settings::{CanvasMode, CanvasPreset, ViewMode};
 use woodnote::ui::layout::LayoutKind;
 use woodnote::ui::outline::RowKind;
 use woodnote::ui::physics::Vec2;
+use woodnote::ui::theme::{Rgb, WARM};
 
 use super::{
-    Action, DragDomain, DragState, EditorKind, EditorState, PanState, WinApp, IDC_EDITOR,
-    IDC_SEARCH, WM_APP_EDIT_ENTER, WM_APP_EDIT_ESC,
+    Action, DragDomain, DragState, EditorKind, EditorState, Modal, PanState, ResizeState, WinApp,
+    IDC_EDITOR, IDC_SEARCH, WM_APP_EDIT_ENTER, WM_APP_EDIT_ESC,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -189,7 +195,14 @@ impl WinApp {
         }
     }
 
-    fn begin_editor(&mut self, kind: EditorKind, rect: (i32, i32, i32, i32)) {
+    fn begin_editor(
+        &mut self,
+        kind: EditorKind,
+        rect: (i32, i32, i32, i32),
+        font_px: f32,
+        bold: bool,
+        bg: Rgb,
+    ) {
         if self.editor.is_some() {
             self.commit_editor();
             if self.editor.is_some() {
@@ -246,17 +259,14 @@ impl WinApp {
                 Err(_) => return,
             };
             self.editor_hwnd = h;
-            let font = self.hfont;
-            SendMessageW(
-                h,
-                WM_SETFONT,
-                Some(WPARAM(font.0 as usize)),
-                Some(LPARAM(1)),
-            );
             let wt = wide(&text);
             let _ = SetWindowTextW(h, PCWSTR(wt.as_ptr()));
             subclass_child_edit(h);
+            self.editor_font_px = font_px;
+            self.editor_font_bold = bold;
             self.editor = Some(EditorState { kind, rect });
+            self.apply_editor_brush(bg);
+            self.apply_editor_font();
             let (px, py, pw, ph) = self.logical_rect_to_px(rect);
             let _ = SetWindowPos(h, None, px, py, pw, ph, SWP_NOZORDER | SWP_SHOWWINDOW);
             let _ = SetFocus(Some(h));
@@ -284,6 +294,10 @@ impl WinApp {
         }
         self.editor = None;
         unsafe {
+            if !self.editor_owned_font.0.is_null() {
+                let _ = DeleteObject(self.editor_owned_font);
+                self.editor_owned_font = HGDIOBJ::default();
+            }
             let _ = SetFocus(Some(self.hwnd));
         }
         self.invalidate();
@@ -331,27 +345,33 @@ impl WinApp {
     }
 
     pub fn begin_rename_folder(&mut self, id: &str) {
-        let rect = if self.core.settings.view == ViewMode::Outline {
-            if let Some((_, x, y, w, h)) = self.outline_hits.iter().find(|(k, _, _, _, _)| k == id)
-            {
-                let ex = (*x + 58.0).round() as i32;
-                let ey = (*y + 3.0).round() as i32;
-                let ew = ((*w - 86.0).max(160.0).min(360.0)).round() as i32;
-                let eh = ((*h - 6.0).max(24.0)).round() as i32;
-                (ex, ey, ew, eh)
-            } else {
-                self.fallback_rename_rect()
-            }
-        } else if let Some((x, y, w, h)) = self.node_screen.get(id).copied() {
-            let ex = (x + 30.0).round() as i32;
-            let ey = (y + 9.0).round() as i32;
-            let ew = ((w - 64.0).max(160.0).min(380.0)).round() as i32;
-            let eh = (h - 12.0).clamp(26.0, 36.0).round() as i32;
-            (ex, ey, ew, eh)
+        let (rect, font_px) = if let Some(lab) = self.folder_labels.get(id).copied() {
+            let eh = lab.h.max(22.0).round() as i32;
+            let ey = (lab.y + (lab.h - eh as f32) * 0.5).round() as i32;
+            (
+                (
+                    (lab.x - 3.0).round() as i32,
+                    ey,
+                    lab.w.max(48.0).round() as i32,
+                    eh,
+                ),
+                lab.font_px,
+            )
         } else {
-            self.fallback_rename_rect()
+            (self.fallback_rename_rect(), 14.0)
         };
-        self.begin_editor(EditorKind::RenameFolder(id.to_string()), rect);
+        let bg = if self.core.settings.view == ViewMode::Outline {
+            WARM.panel.blend(WARM.accent_soft, 190.0 / 255.0)
+        } else {
+            WARM.branch_fill(self.core.view.color_of(id).min(7))
+        };
+        self.begin_editor(
+            EditorKind::RenameFolder(id.to_string()),
+            rect,
+            font_px,
+            true,
+            bg,
+        );
     }
 
     fn fallback_rename_rect(&self) -> (i32, i32, i32, i32) {
@@ -367,7 +387,84 @@ impl WinApp {
         let card_h = eh + 142;
         let ex = (self.client_w - ew) / 2;
         let ey = ((self.client_h - card_h) / 2 + 78).max(86);
-        self.begin_editor(EditorKind::EditNotes(id.to_string()), (ex, ey, ew, eh));
+        self.begin_editor(
+            EditorKind::EditNotes(id.to_string()),
+            (ex, ey, ew, eh),
+            14.0,
+            false,
+            WARM.panel,
+        );
+    }
+
+    fn choose_canvas_background(&mut self) {
+        let mut file_buf = vec![0u16; 32768];
+        let filter: Vec<u16> = "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0\0"
+            .encode_utf16()
+            .collect();
+        let title = wide("选择画布背景图");
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: self.hwnd,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        let picked = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
+        if !picked {
+            return;
+        }
+        let len = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        let source = std::path::PathBuf::from(String::from_utf16_lossy(&file_buf[..len]));
+        if let Err(e) = crate::gdi::GdiPlus::validate_image_file(&source) {
+            self.set_status(format!("无法导入背景图：{e}"), true);
+            return;
+        }
+        let dest = match self.core.import_canvas_background(&source) {
+            Ok(p) => p,
+            Err(e) => {
+                self.set_status(e, true);
+                return;
+            }
+        };
+        if let Err(e) = self.gdip.load_background(&dest) {
+            let _ = self.core.clear_canvas_background();
+            self.gdip.clear_background();
+            self.wallpaper_source = None;
+            self.background_generation = self.background_generation.wrapping_add(1);
+            self.sync_wallpaper_timer();
+            self.set_status(format!("无法载入背景图：{e}"), true);
+            return;
+        }
+        self.wallpaper_source = None;
+        self.background_generation = self.background_generation.wrapping_add(1);
+        self.sync_wallpaper_timer();
+        self.set_status(
+            "已设置画布背景图；可在「更多 → 画布背景」里更换或清除",
+            false,
+        );
+        self.invalidate();
+    }
+
+    fn sync_branch_slider(&mut self, mx: f32) {
+        let rect = self.branch_slider_rect;
+        if rect.2 <= 0.0 {
+            return;
+        }
+        let want_open = mx >= rect.0 + rect.2 * 0.5;
+        if want_open {
+            if !self.core.canvas_all_expanded() {
+                self.trigger_action(Action::ExpandBranches);
+            }
+        } else if !self.core.canvas_all_gathered() {
+            self.trigger_action(Action::GatherBranches);
+        }
     }
 
     // ---------------------------------------------------------------- actions
@@ -446,12 +543,116 @@ impl WinApp {
                 }
             }
             Action::More => self.show_more_menu(),
+            Action::TitleMinimize => {
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+                }
+                return;
+            }
+            Action::TitleMaximize => {
+                unsafe {
+                    let _ = ShowWindow(
+                        self.hwnd,
+                        if IsZoomed(self.hwnd).as_bool() {
+                            SW_RESTORE
+                        } else {
+                            SW_SHOWMAXIMIZED
+                        },
+                    );
+                }
+                self.invalidate();
+                return;
+            }
+            Action::TitleClose => {
+                self.layout_menu_open = false;
+                self.layout_flyout = None;
+                self.modal = Some(Modal::CloseConfirm);
+                self.invalidate();
+                return;
+            }
+            Action::GatherBranches => self.set_branches_open(false),
+            Action::ExpandBranches => self.set_branches_open(true),
+            Action::ToggleLayoutMenu => {
+                self.layout_menu_open = !self.layout_menu_open;
+                self.layout_flyout = None;
+                self.invalidate();
+                return;
+            }
+            Action::LayoutDirection(direction) => {
+                let preset = CanvasPreset::new(direction, self.core.settings.canvas_preset.style);
+                self.layout_flyout = Some(direction);
+                self.apply_layout_preset(preset);
+                return;
+            }
+            Action::LayoutStyle(style) => {
+                let direction = self
+                    .layout_flyout
+                    .unwrap_or(self.core.settings.canvas_preset.direction);
+                let preset = CanvasPreset::new(direction, style);
+                self.layout_menu_open = false;
+                self.layout_flyout = None;
+                self.apply_layout_preset(preset);
+                return;
+            }
+            Action::ResetCurrentLayout => {
+                self.layout_menu_open = false;
+                self.layout_flyout = None;
+                self.modal = Some(Modal::ResetLayout);
+                self.invalidate();
+                return;
+            }
         }
         if self.core.settings.view == ViewMode::Canvas
             && self.core.settings.canvas_mode == CanvasMode::Life
             && self.core.settings.animation
         {
             self.ensure_timer();
+        }
+        self.invalidate();
+    }
+
+    fn set_branches_open(&mut self, open: bool) {
+        let result = if open {
+            self.core.expand_all_canvas_branches()
+        } else {
+            self.core.gather_canvas_branches()
+        };
+        match result {
+            Ok(changed) => {
+                if changed {
+                    self.set_status(
+                        if open {
+                            "已开枝：展开全部分支"
+                        } else {
+                            "已合枝：只保留一级目录"
+                        },
+                        false,
+                    );
+                }
+                self.refit_canvas();
+            }
+            Err(e) => self.set_status(e, true),
+        }
+        self.ensure_timer();
+        self.invalidate();
+    }
+
+    fn apply_layout_preset(&mut self, preset: CanvasPreset) {
+        let animate =
+            self.core.settings.animation && self.core.settings.canvas_mode == CanvasMode::Life;
+        match self.core.set_canvas_preset(preset, animate) {
+            Ok(()) => {
+                self.set_status(format!("布局已切换为「{}」", preset.name()), false);
+                if self.core.settings.canvas_mode == CanvasMode::Life {
+                    if animate {
+                        self.fit_overview_smooth();
+                    } else {
+                        self.fit_overview();
+                    }
+                }
+                self.ensure_timer();
+            }
+            Err(e) => self.set_status(e, true),
         }
         self.invalidate();
     }
@@ -500,6 +701,18 @@ impl WinApp {
         self.toolbar_hits
             .iter()
             .find(|h| h.contains(x, y))
+            .or_else(|| {
+                self.layout_menu_open
+                    .then(|| {
+                        // Flyout rows are appended after parent rows and paint on top; in a
+                        // narrow window they must also win the hit test.
+                        self.layout_menu_hits
+                            .iter()
+                            .rev()
+                            .find(|h| h.contains(x, y))
+                    })
+                    .flatten()
+            })
             .map(|h| h.action)
     }
 
@@ -556,6 +769,143 @@ impl WinApp {
         self.core.layout.node(key).map(|n| (n.x, n.y))
     }
 
+    fn resize_handle_at(&self, x: f32, y: f32) -> Option<String> {
+        if self.core.settings.view != ViewMode::Canvas
+            || self.core.settings.canvas_mode != CanvasMode::Edit
+        {
+            return None;
+        }
+        let key = self.selected.as_deref()?;
+        let n = self.core.layout.node(key)?;
+        if n.kind == LayoutKind::Root {
+            return None;
+        }
+        let z = self.core.camera.zoom.max(0.02);
+        let hx = (n.x + n.w) * z + self.core.camera.x;
+        let hy = (n.y + n.h) * z + self.core.camera.y;
+        let dx = x - hx;
+        let dy = y - hy;
+        if dx * dx + dy * dy <= 12.0 * 12.0 {
+            Some(key.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn begin_resize(&mut self, hwnd: HWND, key: &str, mx: f32, my: f32) {
+        let Some(n) = self.core.layout.node(key) else {
+            return;
+        };
+        self.resize = Some(ResizeState {
+            key: key.to_string(),
+            start_pointer: (mx, my),
+            orig_w: n.w,
+            orig_h: n.h,
+            orig_custom: self.core.sizes.get(key),
+            active: false,
+            started_manual: false,
+        });
+        unsafe {
+            let _ = SetCapture(hwnd);
+        }
+    }
+
+    fn update_resize(&mut self, mx: f32, my: f32) {
+        let Some(mut r) = self.resize.take() else {
+            return;
+        };
+        if !r.active {
+            let dx = mx - r.start_pointer.0;
+            let dy = my - r.start_pointer.1;
+            if dx * dx + dy * dy < 4.0 {
+                self.resize = Some(r);
+                return;
+            }
+            if !self.core.manual_layout() {
+                if let Err(e) = self.core.snapshot_manual() {
+                    self.release_resize_capture();
+                    self.set_status(e, true);
+                    return;
+                }
+                r.started_manual = true;
+            }
+            r.active = true;
+        }
+        let z = self.core.camera.zoom.max(0.02);
+        let (w, h) = resize_dimensions(
+            r.orig_w,
+            r.orig_h,
+            (mx - r.start_pointer.0) / z,
+            (my - r.start_pointer.1) / z,
+            !key_down(VK_MENU),
+        );
+        self.core.sizes.set(&r.key, w, h);
+        if let Some(n) = self.core.layout.node_mut(&r.key) {
+            n.w = w;
+            n.h = h;
+        }
+        self.resize = Some(r);
+        self.invalidate();
+    }
+
+    fn finish_resize(&mut self) {
+        let Some(r) = self.resize.take() else {
+            return;
+        };
+        if !r.active {
+            self.invalidate();
+            return;
+        }
+        let label = self
+            .core
+            .layout
+            .node(&r.key)
+            .map(|n| n.w)
+            .unwrap_or(r.orig_w);
+        let h = self
+            .core
+            .layout
+            .node(&r.key)
+            .map(|n| n.h)
+            .unwrap_or(r.orig_h);
+        match self.core.save_sizes() {
+            Ok(()) => self.set_status(format!("卡片大小已固定为 {label:.0} × {h:.0}"), false),
+            Err(e) => self.set_status(e, true),
+        }
+        self.invalidate();
+    }
+
+    fn release_resize_capture(&mut self) {
+        self.suppress_capture_lost = true;
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.suppress_capture_lost = false;
+    }
+
+    fn cancel_resize(&mut self, release_capture: bool) {
+        let Some(r) = self.resize.take() else {
+            return;
+        };
+        if release_capture {
+            self.release_resize_capture();
+        }
+        if let Some(n) = self.core.layout.node_mut(&r.key) {
+            n.w = r.orig_w;
+            n.h = r.orig_h;
+        }
+        match r.orig_custom {
+            Some((w, h)) => self.core.sizes.set(&r.key, w, h),
+            None => self.core.sizes.remove(&r.key),
+        }
+        let _ = self.core.save_sizes();
+        if r.started_manual {
+            self.discard_first_manual(true);
+        }
+        self.set_status("已取消调整大小", false);
+        self.invalidate();
+    }
+
     fn effective_drop(
         &self,
         screen_x: f32,
@@ -573,7 +923,7 @@ impl WinApp {
             } else {
                 std::iter::once(dragged_key.to_string()).collect()
             };
-        let z = self.core.camera.zoom.max(0.05);
+        let z = self.core.camera.zoom.max(0.02);
         let camx = self.core.camera.x;
         let camy = self.core.camera.y;
         for ni in self.visual_order().into_iter().rev() {
@@ -653,6 +1003,29 @@ impl WinApp {
         let mx = (lparam.0 & 0xffff) as i16 as f32 / self.ui_scale;
         let my = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / self.ui_scale;
         self.mouse = (mx, my);
+        unsafe {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut track);
+        }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.moves += 1;
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        if self.resize.is_some() {
+            self.update_resize(mx, my);
+            return;
+        }
+        if self.branch_slider_drag {
+            self.sync_branch_slider(mx);
+            return;
+        }
         if let Some(offset) = self.dragging_scroll {
             if let Some((_, track_y, _, track_h)) = self.outline_thumb {
                 let inner_h = (self.outline_content.3 - 22.0).max(1.0);
@@ -689,9 +1062,7 @@ impl WinApp {
                     );
                     self.core.camera.jump_to(tx, ty, tz);
                 }
-                self.ensure_timer();
-                self.pump_motion();
-                self.invalidate();
+                self.request_animation_frame();
             }
             let _ = hwnd;
             return;
@@ -773,10 +1144,10 @@ impl WinApp {
                                 Vec2::new(drag.grab_world.0, drag.grab_world.1),
                             );
                         }
-                        self.pump_motion();
+                        self.ensure_timer();
                     } else {
                         // Hard manual layout: materialise the current arrangement once.
-                        if !self.core.settings.manual_layout {
+                        if !self.core.manual_layout() {
                             if let Err(e) = self.core.snapshot_manual() {
                                 self.set_status(e, true);
                                 self.drag = None;
@@ -820,15 +1191,14 @@ impl WinApp {
                                 Vec2::new(drag.grab_world.0, drag.grab_world.1),
                             );
                         }
-                        // Cards are already at the pointer now; advance the edge particles for
-                        // this event before evaluating the live drop geometry.
-                        self.pump_motion();
+                        // Cards are already at the pointer; frame-bound paint will advance the
+                        // tether particles once, while drop testing uses the live positions now.
                         let (t, v) = self.effective_drop(mx, my, &drag.key, drag.kind);
                         drag.target = t;
                         drag.target_valid = v;
                         self.ensure_timer();
                     } else {
-                        let z = self.core.camera.zoom.max(0.05);
+                        let z = self.core.camera.zoom.max(0.02);
                         let mut dxw = (mx - drag.start_screen.0) / z;
                         let mut dyw = (my - drag.start_screen.1) / z;
                         // Edit mode is deliberately crisp: magnetic guides first (other nodes'
@@ -896,8 +1266,14 @@ impl WinApp {
                 }
             }
         }
+        let life_drag =
+            drag.domain == DragDomain::Canvas && self.core.settings.canvas_mode == CanvasMode::Life;
         self.drag = Some(drag);
-        self.invalidate();
+        if life_drag {
+            self.request_animation_frame();
+        } else {
+            self.invalidate();
+        }
     }
 
     fn edit_drop_target(
@@ -908,7 +1284,7 @@ impl WinApp {
         kind: LayoutKind,
         orig: &[(String, f32, f32)],
     ) -> Option<String> {
-        let z = self.core.camera.zoom.max(0.05);
+        let z = self.core.camera.zoom.max(0.02);
         let wx = (sx - self.core.camera.x) / z;
         let wy = (sy - self.core.camera.y) / z;
         let excluded: Vec<&str> = orig.iter().map(|(k, _, _)| k.as_str()).collect();
@@ -934,7 +1310,7 @@ impl WinApp {
     }
 
     fn screen_to_world(&self, sx: f32, sy: f32) -> (f32, f32) {
-        let z = self.core.camera.zoom.max(0.05);
+        let z = self.core.camera.zoom.max(0.02);
         ((sx - self.core.camera.x) / z, (sy - self.core.camera.y) / z)
     }
 
@@ -942,6 +1318,77 @@ impl WinApp {
         let mx = (lparam.0 & 0xffff) as i16 as f32 / self.ui_scale;
         let my = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / self.ui_scale;
         self.mouse = (mx, my);
+        let inside =
+            |r: (f32, f32, f32, f32)| mx >= r.0 && mx <= r.0 + r.2 && my >= r.1 && my <= r.1 + r.3;
+        match self.modal {
+            Some(Modal::CloseConfirm) => {
+                let (_, _cancel, confirm) = self.close_confirm_layout();
+                self.modal = None;
+                if inside(confirm) {
+                    self.finish_exit(false);
+                } else {
+                    self.invalidate();
+                }
+                return;
+            }
+            Some(Modal::ResetLayout) => {
+                let (_, _cancel, confirm) = self.reset_layout_layout();
+                self.modal = None;
+                if inside(confirm) {
+                    match self.core.reset_auto_layout() {
+                        Ok(()) => {
+                            self.set_status(
+                                format!(
+                                    "已重置「{}」为初始布局，其他布局的手工位置已保留",
+                                    self.core.settings.canvas_preset.name()
+                                ),
+                                false,
+                            );
+                            if self.core.settings.canvas_mode == CanvasMode::Life {
+                                if self.core.settings.animation {
+                                    self.fit_overview_smooth();
+                                    self.ensure_timer();
+                                } else {
+                                    self.fit_overview();
+                                }
+                            }
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+                self.invalidate();
+                return;
+            }
+            Some(Modal::Settings) => {
+                let (card, close) = self.settings_layout();
+                let row = (card.0 + 32.0, card.1 + 102.0, card.2 - 64.0, 48.0);
+                if inside(row) {
+                    let on = !self.core.settings.auto_update;
+                    match self.core.set_auto_update(on) {
+                        Ok(()) => {
+                            if on {
+                                self.ready_update = None;
+                                self.exit_after_update_choice = false;
+                                self.update_status = "正在启动更新检查…".into();
+                                self.sync_updater();
+                                self.ensure_timer();
+                            } else {
+                                self.update_service = None;
+                                self.ready_update = None;
+                                self.exit_after_update_choice = false;
+                                self.update_status = "自动更新已关闭".into();
+                            }
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                } else if inside(close) || !inside(card) {
+                    self.modal = None;
+                }
+                self.invalidate();
+                return;
+            }
+            None => {}
+        }
         if let Some(ed) = self.editor.clone() {
             let (ex, ey, ew, eh) = ed.rect;
             if !(mx >= ex as f32
@@ -967,7 +1414,33 @@ impl WinApp {
         }
         self.invalidate();
         if let Some(action) = self.toolbar_hit(mx, my) {
+            if matches!(action, Action::GatherBranches | Action::ExpandBranches) {
+                self.branch_slider_drag = true;
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+                self.sync_branch_slider(mx);
+                return;
+            }
+            if self.layout_menu_open
+                && !matches!(
+                    action,
+                    Action::ToggleLayoutMenu
+                        | Action::LayoutDirection(_)
+                        | Action::LayoutStyle(_)
+                        | Action::ResetCurrentLayout
+                )
+            {
+                self.layout_menu_open = false;
+                self.layout_flyout = None;
+            }
             self.trigger_action(action);
+            return;
+        }
+        if self.layout_menu_open {
+            self.layout_menu_open = false;
+            self.layout_flyout = None;
+            self.invalidate();
             return;
         }
         match self.core.settings.view {
@@ -1047,12 +1520,20 @@ impl WinApp {
             }
             ViewMode::Canvas => {
                 let view_bottom = self.client_h as f32 - 30.0;
-                if my < 68.0 || my > view_bottom {
+                if my < self.canvas_view_top() + 2.0 || my > view_bottom {
                     return;
                 }
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
                     self.selected = Some(key.clone());
                     if kind != LayoutKind::Root {
+                        self.reset_frame_stats();
+                        if self.core.settings.canvas_mode == CanvasMode::Edit
+                            && self.resize_handle_at(mx, my).as_deref() == Some(key.as_str())
+                        {
+                            self.begin_resize(hwnd, &key, mx, my);
+                            self.invalidate();
+                            return;
+                        }
                         let (wx, wy) = self.screen_to_world(mx, my);
                         let (nx, ny) = self.current_node_pos(&key).unwrap_or((wx, wy));
                         let node = self.core.layout.node(&key);
@@ -1116,6 +1597,15 @@ impl WinApp {
             let _ = ReleaseCapture();
         }
         self.suppress_capture_lost = false;
+        if self.branch_slider_drag {
+            self.branch_slider_drag = false;
+            self.invalidate();
+            return;
+        }
+        if self.resize.is_some() {
+            self.finish_resize();
+            return;
+        }
         if self.dragging_scroll.take().is_some() {
             self.core.settings.outline_scroll = self.scroll.max(0.0) as i32;
             let _ = self.core.save_settings();
@@ -1206,7 +1696,7 @@ impl WinApp {
                                             if revealed
                                                 || (self.core.settings.canvas_mode
                                                     == CanvasMode::Life
-                                                    && !self.core.settings.manual_layout)
+                                                    && !self.core.manual_layout())
                                             {
                                                 self.refit_canvas();
                                             }
@@ -1318,6 +1808,11 @@ impl WinApp {
             return;
         }
         self.dragging_scroll = None;
+        self.branch_slider_drag = false;
+        if self.resize.is_some() {
+            self.cancel_resize(false);
+            return;
+        }
         if self.drag.is_some() {
             self.cancel_drag();
         }
@@ -1370,9 +1865,11 @@ impl WinApp {
             return;
         }
         self.core.manual.coords.clear();
-        let _ = self.core.manual.save(&self.core.paths.layout);
-        self.core.settings.manual_layout = false;
-        let _ = self.core.save_settings();
+        self.core
+            .manuals
+            .snapshots
+            .remove(&self.core.settings.canvas_preset);
+        let _ = self.core.save_manual();
         self.core.jelly = None;
     }
 
@@ -1478,9 +1975,9 @@ impl WinApp {
         if ctrl {
             // Anchor the cursor against the actual current target zoom; automated dense-fit
             // may sit slightly below the manual wheel's 0.4 floor.
-            let old = self.core.camera.tzoom.max(0.05);
+            let old = self.core.camera.tzoom.max(0.02);
             let factor = if delta > 0.0 { 1.10 } else { 1.0 / 1.10 };
-            let nz = (old * factor).clamp(0.4, 2.0);
+            let nz = (old * factor).clamp(0.02, 2.0);
             let (tx, ty) = (self.core.camera.tx, self.core.camera.ty);
             let wx = (mx - tx) / old;
             let wy = (my - ty) / old;
@@ -1514,7 +2011,17 @@ impl WinApp {
     }
 
     pub fn set_cursor_for_hover(&mut self) -> bool {
+        if self.modal.is_some() {
+            return false;
+        }
         unsafe {
+            if self.resize.is_some() || self.resize_handle_at(self.mouse.0, self.mouse.1).is_some()
+            {
+                if let Ok(c) = LoadCursorW(None, IDC_SIZENWSE) {
+                    SetCursor(Some(c));
+                }
+                return true;
+            }
             if self.pan.is_some() || self.dragging_scroll.is_some() {
                 if let Ok(c) = LoadCursorW(None, IDC_SIZEALL) {
                     SetCursor(Some(c));
@@ -1588,6 +2095,11 @@ impl WinApp {
             let id_open = id;
             id += 1;
             let id_exit = id;
+            id += 1;
+            let id_settings = id;
+            let id_select_bg = 1100usize;
+            let id_wallpaper = 1101usize;
+            let id_clear_bg = 1102usize;
             Self::append_menu(
                 menu,
                 MF_STRING | chk(self.core.settings.animation),
@@ -1607,17 +2119,38 @@ impl WinApp {
                 "显示隐藏项",
             );
             Self::append_menu(menu, MF_SEPARATOR, 0, "");
-            if self.core.settings.manual_layout {
-                Self::append_menu(menu, MF_STRING, id_auto, "自动排列（清除手工位置）…");
+            if let Ok(bg_menu) = CreatePopupMenu() {
+                Self::append_menu(bg_menu, MF_STRING, id_select_bg, "选择本地图片…");
+                Self::append_menu(
+                    bg_menu,
+                    MF_STRING | chk(self.core.settings.canvas_wallpaper),
+                    id_wallpaper,
+                    "使用当前 Windows 桌面壁纸",
+                );
+                let has_bg = !self.core.settings.canvas_background.is_empty()
+                    || self.core.settings.canvas_wallpaper;
+                Self::append_menu(bg_menu, MF_SEPARATOR, 0, "");
+                Self::append_menu(
+                    bg_menu,
+                    MF_STRING | if has_bg { MF_STRING } else { MF_GRAYED },
+                    id_clear_bg,
+                    "清除画布背景",
+                );
+                Self::append_menu(menu, MF_POPUP, bg_menu.0 as usize, "画布背景");
+            }
+            Self::append_menu(menu, MF_SEPARATOR, 0, "");
+            if self.core.manual_layout() {
+                Self::append_menu(menu, MF_STRING, id_auto, "重置当前布局…");
             } else {
                 Self::append_menu(
                     menu,
                     MF_STRING | MF_GRAYED,
                     id_auto,
-                    "自动排列（当前已是自动）",
+                    "重置当前布局（当前已是初始排列）",
                 );
             }
             Self::append_menu(menu, MF_SEPARATOR, 0, "");
+            Self::append_menu(menu, MF_STRING, id_settings, "设置…");
             Self::append_menu(menu, MF_STRING, id_open, "打开数据目录");
             Self::append_menu(menu, MF_STRING, id_exit, "退出");
             let cmd = self.popup_at_cursor(menu);
@@ -1671,25 +2204,41 @@ impl WinApp {
                         );
                     }
                 }
-                x if x == id_auto => {
-                    if self.core.settings.manual_layout {
-                        let msg = wide("确定清除所有手工摆放的位置，恢复自动整齐布局吗？\n分类、备注不会受影响。");
-                        let cap = wide("恢复自动排列");
-                        let res = MessageBoxW(
-                            Some(self.hwnd),
-                            PCWSTR(msg.as_ptr()),
-                            PCWSTR(cap.as_ptr()),
-                            MB_YESNO | MB_ICONQUESTION,
-                        ) == IDYES;
-                        if res {
-                            match self.core.reset_auto_layout() {
-                                Ok(()) => {
-                                    self.set_status("已恢复自动排列，手工坐标已清除", false);
-                                    self.ensure_timer();
-                                }
-                                Err(e) => self.set_status(e, true),
+                x if x == id_select_bg => self.choose_canvas_background(),
+                x if x == id_wallpaper => {
+                    let on = !self.core.settings.canvas_wallpaper;
+                    match self.core.set_canvas_wallpaper(on) {
+                        Ok(_) => {
+                            self.gdip.clear_background();
+                            self.wallpaper_source = None;
+                            self.background_generation = self.background_generation.wrapping_add(1);
+                            self.sync_wallpaper_timer();
+                            if on {
+                                self.refresh_desktop_wallpaper(true);
+                            } else {
+                                self.set_status("已停止跟随桌面壁纸，恢复纯色背景", false);
                             }
+                            self.invalidate();
                         }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+                x if x == id_settings => self.show_settings_window(),
+                x if x == id_clear_bg => match self.core.clear_canvas_background() {
+                    Ok(()) => {
+                        self.gdip.clear_background();
+                        self.wallpaper_source = None;
+                        self.background_generation = self.background_generation.wrapping_add(1);
+                        self.sync_wallpaper_timer();
+                        self.set_status("已清除画布背景", false);
+                        self.invalidate();
+                    }
+                    Err(e) => self.set_status(e, true),
+                },
+                x if x == id_auto => {
+                    if self.core.manual_layout() {
+                        self.modal = Some(Modal::ResetLayout);
+                        self.invalidate();
                     }
                 }
                 x if x == id_open => {
@@ -1698,8 +2247,8 @@ impl WinApp {
                         .spawn();
                 }
                 x if x == id_exit => {
-                    self.save_window_state();
-                    let _ = DestroyWindow(self.hwnd);
+                    self.modal = Some(Modal::CloseConfirm);
+                    self.invalidate();
                 }
                 _ => {}
             }
@@ -1718,6 +2267,9 @@ impl WinApp {
         let mx = (lparam.0 & 0xffff) as i16 as f32 / self.ui_scale;
         let my = ((lparam.0 >> 16) & 0xffff) as i16 as f32 / self.ui_scale;
         self.mouse = (mx, my);
+        if self.modal.is_some() {
+            return;
+        }
         if let Some(ed) = self.editor.clone() {
             let (ex, ey, ew, eh) = ed.rect;
             if !(mx >= ex as f32
@@ -1776,6 +2328,8 @@ impl WinApp {
                     id += 1;
                     let id_loc = id;
                     id += 1;
+                    let id_copy_path = id;
+                    id += 1;
                     let id_notes = id;
                     id += 1;
                     let id_move_base = id;
@@ -1786,7 +2340,13 @@ impl WinApp {
                     } else if it.launchable() {
                         Self::append_menu(menu, MF_STRING, id_launch, "启动");
                     }
-                    let _ = id_loc;
+                    let loc_flags = if woodnote::launch::file_location(&it).is_some() {
+                        MF_STRING
+                    } else {
+                        MF_STRING | MF_GRAYED
+                    };
+                    Self::append_menu(menu, loc_flags, id_copy_path, "复制文件地址");
+                    Self::append_menu(menu, loc_flags, id_loc, "打开文件所在位置");
                     Self::append_menu(menu, MF_SEPARATOR, 0, "");
                     Self::append_menu(menu, MF_STRING, id_notes, "编辑备注…");
                     // 移动到文件夹 submenu.
@@ -1819,6 +2379,26 @@ impl WinApp {
                             self.open_selected_location(&key);
                         } else {
                             self.launch_item_by_id(&key);
+                        }
+                    } else if cmd as usize == id_copy_path {
+                        match woodnote::launch::copy_location_text(&it) {
+                            Ok((loc_kind, _)) => {
+                                let noun = if loc_kind == woodnote::launch::LocationKind::Directory
+                                {
+                                    "文件夹地址"
+                                } else {
+                                    "文件地址"
+                                };
+                                self.set_status(format!("已复制{noun}"), false);
+                            }
+                            Err(e) => self.set_status(e, true),
+                        }
+                    } else if cmd as usize == id_loc {
+                        match woodnote::launch::open_in_explorer(&it) {
+                            Ok(()) => {
+                                self.set_status(format!("已打开 {} 所在位置", it.name), false)
+                            }
+                            Err(e) => self.set_status(e, true),
                         }
                     } else if cmd as usize == id_notes {
                         self.begin_edit_notes(&key);
@@ -1979,6 +2559,23 @@ impl WinApp {
     pub fn on_keydown(&mut self, _hwnd: HWND, wparam: WPARAM, _lparam: LPARAM) {
         let vk = wparam.0 as u16;
         let ctrl = key_down(VK_CONTROL);
+        if self.modal.is_some() {
+            if vk == VK_ESCAPE.0 {
+                self.modal = None;
+                self.invalidate();
+            }
+            return;
+        }
+        if ctrl && vk == 0xBC {
+            self.show_settings_window();
+            return;
+        }
+        if vk == VK_ESCAPE.0 && self.layout_menu_open {
+            self.layout_menu_open = false;
+            self.layout_flyout = None;
+            self.invalidate();
+            return;
+        }
         if ctrl && vk == VK_F.0 {
             self.focus_search();
             unsafe {
@@ -1992,7 +2589,9 @@ impl WinApp {
             return;
         }
         if vk == VK_ESCAPE.0 {
-            if self.drag.is_some() {
+            if self.resize.is_some() {
+                self.cancel_resize(true);
+            } else if self.drag.is_some() {
                 self.cancel_drag();
             } else if !self.core.query.is_empty() {
                 set_text(self.search_hwnd, "");

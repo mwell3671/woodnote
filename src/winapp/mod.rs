@@ -3,7 +3,7 @@ mod input;
 mod render;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -11,26 +11,35 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND,
+};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, GetStockObject, InvalidateRect, UpdateWindow,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH,
-    FF_DONTCARE, FW_NORMAL, HBRUSH, HGDIOBJ, OUT_DEFAULT_PRECIS,
+    CreateFontW, CreateSolidBrush, DeleteObject, GetStockObject, InvalidateRect, ScreenToClient,
+    UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
+    DEFAULT_PITCH, FF_DONTCARE, FW_BOLD, FW_NORMAL, HBRUSH, HGDIOBJ, OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use woodnote::app::App;
 use woodnote::scan::deep::{self, DeepProgress};
 use woodnote::scan::{portable, registry, start_menu, steam, store_apps, ScanBatch, SourceStatus};
-use woodnote::settings::{CanvasMode, ViewMode};
+use woodnote::settings::{CanvasDirection, CanvasMode, CanvasPreset, CanvasStyle, ViewMode};
 use woodnote::ui::layout::LayoutKind;
 
 use crate::gdi::{BackBuffer, GdiPlus};
 use woodnote::ui::theme::WARM;
+use woodnote::update::{spawn_update_helper, UpdateEvent, UpdateService};
 
 pub const IDC_SEARCH: i32 = 101;
 pub const IDC_EDITOR: i32 = 102;
+type UiRect = (f32, f32, f32, f32);
+
 pub const TIMER_FRAME: usize = 1;
+pub const TIMER_WALLPAPER: usize = 2;
 pub const WM_APP_EDIT_ENTER: u32 = WM_APP + 1;
 pub const WM_APP_EDIT_ESC: u32 = WM_APP + 2;
 
@@ -44,6 +53,22 @@ pub enum Action {
     Refresh,
     DeepScan,
     More,
+    GatherBranches,
+    ExpandBranches,
+    ToggleLayoutMenu,
+    LayoutDirection(CanvasDirection),
+    LayoutStyle(CanvasStyle),
+    ResetCurrentLayout,
+    TitleMinimize,
+    TitleMaximize,
+    TitleClose,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modal {
+    Settings,
+    CloseConfirm,
+    ResetLayout,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +96,15 @@ pub enum EditorKind {
 pub struct EditorState {
     pub kind: EditorKind,
     pub rect: (i32, i32, i32, i32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LabelLayout {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub font_px: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,9 +140,71 @@ pub struct PanState {
     pub moved: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct ResizeState {
+    pub key: String,
+    pub start_pointer: (f32, f32),
+    pub orig_w: f32,
+    pub orig_h: f32,
+    pub orig_custom: Option<(f32, f32)>,
+    pub active: bool,
+    pub started_manual: bool,
+}
+
 pub struct ScanResult {
     pub batch: ScanBatch,
     pub elapsed_ms: u128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WallpaperSource {
+    pub path: PathBuf,
+    pub len: u64,
+    pub modified_ns: u128,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct FrameCacheKey {
+    pub pixel_w: i32,
+    pub pixel_h: i32,
+    pub scale_bits: u32,
+    pub background: String,
+    pub background_gen: u64,
+    pub all_open: bool,
+    pub preset: CanvasPreset,
+    pub layout_menu_open: bool,
+    pub scanning: bool,
+    pub deep_active: bool,
+    pub deep_candidates: usize,
+    pub deep_dir: String,
+    pub status: String,
+    pub status_error: bool,
+    pub query_empty: bool,
+    pub search_focused: bool,
+    pub animation: bool,
+    pub total: usize,
+    pub zoomed: bool,
+}
+
+/// Opt-in (`WOODNOTE_FRAME_LOG=1`) diagnostics for the local drag-performance harness.
+#[derive(Clone, Debug)]
+pub struct ReadyUpdate {
+    pub version: String,
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+pub struct FrameStats {
+    pub moves: u64,
+    pub frames: u64,
+    pub physics_ns: u128,
+    pub paint_ns: u128,
+    pub bg_ns: u128,
+    pub canvas_ns: u128,
+    pub chrome_ns: u128,
+    pub present_ns: u128,
+    pub last_frame: Option<Instant>,
+    pub gaps_ms: Vec<f32>,
 }
 
 pub enum DeepMsg {
@@ -125,10 +221,19 @@ pub struct WinApp {
     pub hwnd: HWND,
     pub gdip: GdiPlus,
     pub back: Option<BackBuffer>,
+    /// Full static compositing layer for the live canvas: backdrop + toolbar + status.
+    pub frame_cache: Option<BackBuffer>,
+    pub frame_cache_key: Option<FrameCacheKey>,
+    pub wallpaper_source: Option<WallpaperSource>,
+    pub background_generation: u64,
     pub search_hwnd: HWND,
     pub editor_hwnd: HWND,
     pub editor: Option<EditorState>,
+    pub folder_labels: HashMap<String, LabelLayout>,
     pub hfont: HGDIOBJ,
+    pub editor_owned_font: HGDIOBJ,
+    pub editor_font_px: f32,
+    pub editor_font_bold: bool,
     pub search_brush: HBRUSH,
     pub editor_brush: HBRUSH,
     /// Logical layout size (physical client pixels divided by `ui_scale`).
@@ -147,12 +252,15 @@ pub struct WinApp {
     pub outline_scroll_max: f32,
     pub outline_thumb: Option<(f32, f32, f32, f32)>,
     pub dragging_scroll: Option<f32>,
+    pub branch_slider_drag: bool,
+    pub branch_slider_rect: UiRect,
     pub node_screen: HashMap<String, (f32, f32, f32, f32)>,
     pub hover_action: Option<Action>,
     pub hover_key: Option<String>,
     pub mouse: (f32, f32),
     pub selected: Option<String>,
     pub drag: Option<DragState>,
+    pub resize: Option<ResizeState>,
     pub pan: Option<PanState>,
     pub scroll: f32,
     pub scan_rx: Option<Receiver<ScanResult>>,
@@ -164,6 +272,7 @@ pub struct WinApp {
     pub deep_progress: Option<DeepProgress>,
     pub timer_on: bool,
     pub last_tick: Instant,
+    pub last_frame_request: Instant,
     pub status: String,
     pub status_error: bool,
     pub pending_editor_folder: Option<String>,
@@ -171,6 +280,16 @@ pub struct WinApp {
     pub suppress_capture_lost: bool,
     /// True until the first post-scan refit (or first manual camera gesture).
     pub auto_fit: bool,
+    pub frame_stats: Option<FrameStats>,
+    pub update_service: Option<UpdateService>,
+    pub update_status: String,
+    pub ready_update: Option<ReadyUpdate>,
+    pub modal: Option<Modal>,
+    pub layout_menu_open: bool,
+    pub layout_flyout: Option<CanvasDirection>,
+    pub layout_menu_hits: Vec<HitRegion>,
+    pub layout_button_rect: UiRect,
+    pub exit_after_update_choice: bool,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -230,14 +349,70 @@ pub fn resolve_data_dir() -> PathBuf {
     }
 }
 
+fn wallpaper_source_from_path(path: &Path) -> Option<WallpaperSource> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(WallpaperSource {
+        path: path.to_path_buf(),
+        len: meta.len(),
+        modified_ns,
+    })
+}
+
+fn desktop_wallpaper_source() -> Option<WallpaperSource> {
+    let mut buf = vec![0u16; 32768];
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr() as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    if len > 0 {
+        let original = PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+        if let Some(source) = wallpaper_source_from_path(&original) {
+            return Some(source);
+        }
+    }
+    // Windows Slideshow/Spotlight often points at a moved original while the active,
+    // display-ready bitmap lives in TranscodedWallpaper (updated in place on each slide).
+    let transcoded = PathBuf::from(std::env::var_os("APPDATA")?)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Themes")
+        .join("TranscodedWallpaper");
+    wallpaper_source_from_path(&transcoded)
+}
+
 pub fn run(data_dir: PathBuf) -> Result<(), String> {
     unsafe {
         let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
             windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         );
     }
-    let gdip = GdiPlus::new().ok_or("GDI+ 初始化失败")?;
+    let mut gdip = GdiPlus::new().ok_or("GDI+ 初始化失败")?;
     let core = App::load(&data_dir)?;
+    let mut initial_wallpaper = None;
+    if core.settings.canvas_wallpaper {
+        if let Some(source) = desktop_wallpaper_source() {
+            if gdip.load_background(&source.path).is_ok() {
+                initial_wallpaper = Some(source);
+            }
+        }
+    } else if let Some(path) = core.canvas_background_path() {
+        let _ = gdip.load_background(&path);
+    }
     let scroll = core.settings.outline_scroll as f32;
     let search_brush = unsafe { CreateSolidBrush(colorref(WARM.panel_alt)) };
     let editor_brush = unsafe { CreateSolidBrush(colorref(WARM.panel)) };
@@ -247,10 +422,18 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         hwnd: HWND::default(),
         gdip,
         back: None,
+        frame_cache: None,
+        frame_cache_key: None,
+        wallpaper_source: initial_wallpaper,
+        background_generation: 0,
         search_hwnd: HWND::default(),
         editor_hwnd: HWND::default(),
         editor: None,
+        folder_labels: HashMap::new(),
         hfont,
+        editor_owned_font: HGDIOBJ::default(),
+        editor_font_px: 14.0,
+        editor_font_bold: false,
         search_brush,
         editor_brush,
         client_w: 0,
@@ -266,12 +449,15 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         outline_scroll_max: 0.0,
         outline_thumb: None,
         dragging_scroll: None,
+        branch_slider_drag: false,
+        branch_slider_rect: (0.0, 0.0, 0.0, 0.0),
         node_screen: HashMap::new(),
         hover_action: None,
         hover_key: None,
         mouse: (-100.0, -100.0),
         selected: None,
         drag: None,
+        resize: None,
         pan: None,
         scroll,
         scan_rx: None,
@@ -283,12 +469,36 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         deep_progress: None,
         timer_on: false,
         last_tick: Instant::now(),
+        last_frame_request: Instant::now() - std::time::Duration::from_secs(1),
         status: "准备就绪".into(),
         status_error: false,
         pending_editor_folder: None,
         hover_anim: 0.0,
         suppress_capture_lost: false,
         auto_fit: false,
+        frame_stats: std::env::var_os("WOODNOTE_FRAME_LOG")
+            .is_some()
+            .then(|| FrameStats {
+                moves: 0,
+                frames: 0,
+                physics_ns: 0,
+                paint_ns: 0,
+                bg_ns: 0,
+                canvas_ns: 0,
+                chrome_ns: 0,
+                present_ns: 0,
+                last_frame: None,
+                gaps_ms: Vec::with_capacity(4096),
+            }),
+        update_service: None,
+        update_status: "尚未检查更新".into(),
+        ready_update: None,
+        modal: None,
+        layout_menu_open: false,
+        layout_flyout: None,
+        layout_menu_hits: Vec::new(),
+        layout_button_rect: (0.0, 0.0, 0.0, 0.0),
+        exit_after_update_choice: false,
     });
     let ptr = Box::into_raw(state);
     unsafe {
@@ -321,7 +531,13 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
             WS_EX_APPWINDOW,
             class_name,
             PCWSTR(title.as_ptr()),
-            WS_OVERLAPPEDWINDOW,
+            WS_POPUP
+                | WS_THICKFRAME
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_SYSMENU
+                | WS_CLIPCHILDREN
+                | WS_CLIPSIBLINGS,
             x,
             y,
             w,
@@ -336,6 +552,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
             Err(e) => return Err(format!("创建窗口失败：{e}")),
         };
         (*ptr).hwnd = hwnd;
+        (*ptr).setup_custom_chrome();
         {
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
@@ -346,6 +563,8 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
             }
         }
         (*ptr).setup_children();
+        (*ptr).sync_wallpaper_timer();
+        (*ptr).sync_updater();
         if (*ptr).core.settings.maximized {
             let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
         } else {
@@ -395,22 +614,167 @@ impl WinApp {
         self.status_error = error;
     }
 
+    pub fn canvas_controls_visible(&self) -> bool {
+        self.core.settings.view == ViewMode::Canvas
+            && self.core.settings.canvas_mode == CanvasMode::Life
+    }
+
+    fn setup_custom_chrome(&self) {
+        unsafe {
+            let margins = MARGINS {
+                cxLeftWidth: 1,
+                cxRightWidth: 1,
+                cyTopHeight: 1,
+                cyBottomHeight: 1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(self.hwnd, &margins);
+            let pref = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &pref as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
+    fn nonclient_hit_test(&self, lparam: LPARAM) -> LRESULT {
+        let sx = (lparam.0 & 0xffff) as i16 as i32;
+        let sy = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+        unsafe {
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(self.hwnd, &mut rect);
+            let border = (7.0 * self.ui_scale).round().max(5.0) as i32;
+            if !IsZoomed(self.hwnd).as_bool() {
+                let left = sx - rect.left;
+                let right = rect.right - sx;
+                let top = sy - rect.top;
+                let bottom = rect.bottom - sy;
+                let hit = if top < border && left < border {
+                    Some(HTTOPLEFT)
+                } else if top < border && right < border {
+                    Some(HTTOPRIGHT)
+                } else if bottom < border && left < border {
+                    Some(HTBOTTOMLEFT)
+                } else if bottom < border && right < border {
+                    Some(HTBOTTOMRIGHT)
+                } else if left < border {
+                    Some(HTLEFT)
+                } else if right < border {
+                    Some(HTRIGHT)
+                } else if top < border {
+                    Some(HTTOP)
+                } else if bottom < border {
+                    Some(HTBOTTOM)
+                } else {
+                    None
+                };
+                if let Some(code) = hit {
+                    return LRESULT(code as isize);
+                }
+            }
+            let mut pt = POINT { x: sx, y: sy };
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+            let lx = pt.x as f32 / self.ui_scale;
+            let ly = pt.y as f32 / self.ui_scale;
+            if self.toolbar_hits.iter().any(|h| h.contains(lx, ly)) {
+                return LRESULT(HTCLIENT as isize);
+            }
+            let (sxr, syr, swr, shr) = self.search_rect;
+            if lx >= sxr && lx <= sxr + swr && ly >= syr && ly <= syr + shr {
+                return LRESULT(HTCLIENT as isize);
+            }
+            // The empty top strip and brand area act as the draggable caption; interactive
+            // controls above stay client-side. Double-clicking here maximizes/restores natively.
+            if ly <= 64.0 {
+                return LRESULT(HTCAPTION as isize);
+            }
+            LRESULT(HTCLIENT as isize)
+        }
+    }
+
+    pub fn settings_layout(&self) -> (UiRect, UiRect) {
+        let w = self.client_w as f32;
+        let h = self.client_h as f32;
+        let cw = 500.0f32.min(w - 40.0);
+        let ch = 310.0f32.min(h - 40.0);
+        let x = ((w - cw) * 0.5).max(8.0);
+        let y = ((h - ch) * 0.5).max(8.0);
+        let auto_row = (x + 32.0, y + 102.0, cw - 64.0, 48.0);
+        let close = (x + cw - 46.0, y + 14.0, 30.0, 30.0);
+        let _ = (auto_row, close);
+        ((x, y, cw, ch), close)
+    }
+
+    pub fn close_confirm_layout(&self) -> (UiRect, UiRect, UiRect) {
+        let w = self.client_w as f32;
+        let h = self.client_h as f32;
+        let cw = 410.0f32.min(w - 40.0);
+        let ch = 210.0f32.min(h - 40.0);
+        let x = ((w - cw) * 0.5).max(8.0);
+        let y = ((h - ch) * 0.5).max(8.0);
+        let cancel = (x + cw - 242.0, y + ch - 62.0, 102.0, 36.0);
+        let close = (x + cw - 128.0, y + ch - 62.0, 100.0, 36.0);
+        ((x, y, cw, ch), cancel, close)
+    }
+
+    pub fn reset_layout_layout(&self) -> (UiRect, UiRect, UiRect) {
+        let w = self.client_w as f32;
+        let h = self.client_h as f32;
+        let cw = 460.0f32.min(w - 40.0);
+        let ch = 236.0f32.min(h - 40.0);
+        let x = ((w - cw) * 0.5).max(8.0);
+        let y = ((h - ch) * 0.5).max(8.0);
+        let cancel = (x + cw - 252.0, y + ch - 62.0, 108.0, 36.0);
+        let confirm = (x + cw - 132.0, y + ch - 62.0, 104.0, 36.0);
+        ((x, y, cw, ch), cancel, confirm)
+    }
+
+    pub fn canvas_view_top(&self) -> f32 {
+        if self.canvas_controls_visible() {
+            108.0
+        } else {
+            66.0
+        }
+    }
+
     /// Frame the current mind-map bounds inside the usable viewport with quiet margins.
     fn fitted_camera(&self) -> (f32, f32, f32) {
         let l = &self.core.layout;
         let bw = (l.max_x - l.min_x).max(1.0);
         let bh = (l.max_y - l.min_y).max(1.0);
         let left = 72.0f32;
-        let top = 88.0f32;
+        let top = self.canvas_view_top() + 22.0;
         let avail_w = (self.client_w as f32 - 144.0).max(200.0);
         let avail_h = (self.client_h as f32 - 32.0 - 24.0 - top).max(160.0);
-        // Never shrink a dense multi-branch view into unreadable confetti: stop at 0.38 and
-        // anchor an oversized tree at the top-left so the root stays visible while panning.
-        let z = (avail_w / bw).min(avail_h / bh).clamp(0.38, 1.12);
+        // An overview must actually contain every visible card. Very dense layouts may therefore
+        // zoom far out; the user can always zoom back in for reading.
+        let z = (avail_w / bw).min(avail_h / bh).clamp(0.02, 1.12);
         let spare_w = avail_w - bw * z;
         let spare_h = avail_h - bh * z;
-        let camx = left + spare_w.max(0.0) * 0.5 - l.min_x * z;
-        let camy = top + spare_h.max(0.0) * 0.5 - l.min_y * z;
+        let root = l
+            .node("")
+            .map(|n| n.rect())
+            .unwrap_or((0.0, 0.0, 184.0, 72.0));
+        let mut camx = left + spare_w.max(0.0) * 0.5 - l.min_x * z;
+        let mut camy = top + spare_h.max(0.0) * 0.5 - l.min_y * z;
+        // When a very dense map cannot fit at the readable minimum zoom, keep the root itself
+        // on-screen. For leftward layouts the root is the right edge, so anchoring the bounding
+        // box's left edge (as rightward layouts can) would hide the whole tree off to the right.
+        if spare_w < 0.0 {
+            camx = match self.core.settings.canvas_preset.direction {
+                woodnote::settings::CanvasDirection::Right => left - root.0 * z,
+                woodnote::settings::CanvasDirection::Left => {
+                    self.client_w as f32 - left - (root.0 + root.2) * z
+                }
+                woodnote::settings::CanvasDirection::Center => {
+                    self.client_w as f32 * 0.5 - (root.0 + root.2 * 0.5) * z
+                }
+            };
+        }
+        if spare_h < 0.0 {
+            camy = top + avail_h * 0.5 - (root.1 + root.3 * 0.5) * z;
+        }
         (camx, camy, z)
     }
 
@@ -432,7 +796,7 @@ impl WinApp {
     /// Re-frame an automatic layout after expand/collapse or a drop that revealed a branch.
     pub fn refit_canvas(&mut self) {
         if self.core.settings.view == ViewMode::Canvas
-            && !self.core.settings.manual_layout
+            && !self.core.manual_layout()
             && self.core.settings.canvas_mode == CanvasMode::Life
         {
             let animating = self.core.settings.animation
@@ -507,16 +871,81 @@ impl WinApp {
                 self.hfont = HGDIOBJ(hf.0);
                 self.owns_font = true;
             }
-            for child in [self.search_hwnd, self.editor_hwnd] {
-                if !child.0.is_null() {
-                    SendMessageW(
-                        child,
-                        WM_SETFONT,
-                        Some(WPARAM(self.hfont.0 as usize)),
-                        Some(LPARAM(1)),
-                    );
-                }
+            if !self.search_hwnd.0.is_null() {
+                SendMessageW(
+                    self.search_hwnd,
+                    WM_SETFONT,
+                    Some(WPARAM(self.hfont.0 as usize)),
+                    Some(LPARAM(1)),
+                );
             }
+        }
+        if self.editor.is_some() {
+            self.apply_editor_font();
+        }
+    }
+
+    fn make_editor_font(&self, font_px: f32, bold: bool) -> HGDIOBJ {
+        unsafe {
+            let face: Vec<u16> = "Microsoft YaHei UI"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let height = -(font_px * self.ui_scale).round().max(8.0) as i32;
+            let weight = if bold {
+                FW_BOLD.0 as i32
+            } else {
+                FW_NORMAL.0 as i32
+            };
+            let hf = CreateFontW(
+                height,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                PCWSTR(face.as_ptr()),
+            );
+            if hf.0.is_null() {
+                GetStockObject(DEFAULT_GUI_FONT)
+            } else {
+                HGDIOBJ(hf.0)
+            }
+        }
+    }
+
+    pub(super) fn apply_editor_font(&mut self) {
+        unsafe {
+            if !self.editor_owned_font.0.is_null() {
+                let _ = DeleteObject(self.editor_owned_font);
+                self.editor_owned_font = HGDIOBJ::default();
+            }
+            if self.editor.is_some() && !self.editor_hwnd.0.is_null() {
+                self.editor_owned_font =
+                    self.make_editor_font(self.editor_font_px, self.editor_font_bold);
+                SendMessageW(
+                    self.editor_hwnd,
+                    WM_SETFONT,
+                    Some(WPARAM(self.editor_owned_font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
+        }
+    }
+
+    pub(super) fn apply_editor_brush(&mut self, bg: woodnote::ui::theme::Rgb) {
+        unsafe {
+            if !self.editor_brush.0.is_null() {
+                let _ = DeleteObject(HGDIOBJ(self.editor_brush.0));
+            }
+            self.editor_brush = CreateSolidBrush(colorref(bg));
         }
     }
 
@@ -562,6 +991,198 @@ impl WinApp {
         order
     }
 
+    /// Coalesce high-rate pointer input into display-rate frames; direct positions are already
+    /// updated per event, so skipping a redundant paint never delays hit-testing or the drop.
+    pub fn request_animation_frame(&mut self) {
+        self.ensure_timer();
+        let now = Instant::now();
+        if now.duration_since(self.last_frame_request) >= std::time::Duration::from_millis(12) {
+            self.last_frame_request = now;
+            self.invalidate();
+        }
+    }
+
+    pub fn sync_updater(&mut self) {
+        self.update_service = None;
+        if self.core.settings.auto_update && self.ready_update.is_none() {
+            self.update_service = Some(UpdateService::start());
+        }
+    }
+
+    pub fn poll_update_events(&mut self) {
+        let events: Vec<UpdateEvent> = self
+            .update_service
+            .as_ref()
+            .map(|s| s.rx.try_iter().collect())
+            .unwrap_or_default();
+        for event in events {
+            match event {
+                UpdateEvent::Status(text) => {
+                    self.update_status = text;
+                    if self.modal == Some(Modal::Settings) {
+                        self.invalidate();
+                    }
+                }
+                UpdateEvent::Ready {
+                    version,
+                    path,
+                    sha256,
+                } => {
+                    self.update_status = format!("新版本 {version} 已下载并通过签名校验");
+                    self.update_service = None;
+                    self.ready_update = Some(ReadyUpdate {
+                        version,
+                        path,
+                        sha256,
+                    });
+                    self.invalidate();
+                    self.prompt_ready_update();
+                }
+            }
+        }
+    }
+
+    fn prompt_ready_update(&mut self) {
+        let Some(r) = self.ready_update.clone() else {
+            return;
+        };
+        let text = wide(&format!(
+            "新版本 {} 已下载，并通过签名校验。\n\n现在重启更新吗？\n\n选择“是”：立即保存并重启。\n选择“否”：退出木笺后自动更新。",
+            r.version
+        ));
+        let cap = wide("木笺自动更新");
+        let yes = unsafe {
+            MessageBoxW(
+                Some(self.hwnd),
+                PCWSTR(text.as_ptr()),
+                PCWSTR(cap.as_ptr()),
+                MB_YESNO | MB_ICONQUESTION,
+            ) == IDYES
+        };
+        if yes {
+            self.finish_exit(true);
+        } else {
+            self.exit_after_update_choice = true;
+            self.update_status = "新版本已就绪，退出木笺后自动更新".into();
+            self.set_status("新版本已就绪，退出木笺后会自动更新", false);
+            if self.modal == Some(Modal::Settings) {
+                self.invalidate();
+            }
+        }
+    }
+
+    pub fn finish_exit(&mut self, relaunched_for_update: bool) {
+        if self.editor.is_some() {
+            self.commit_editor();
+            if self.editor.is_some() {
+                return;
+            }
+        }
+        self.save_window_state();
+        if self.core.settings.auto_update {
+            if let Some(ready) = &self.ready_update {
+                if relaunched_for_update || self.exit_after_update_choice {
+                    if let Err(e) =
+                        spawn_update_helper(&ready.path, &ready.sha256, relaunched_for_update)
+                    {
+                        let text = wide(&format!("无法启动自动更新：{e}"));
+                        let cap = wide("木笺自动更新");
+                        unsafe {
+                            let _ = MessageBoxW(
+                                Some(self.hwnd),
+                                PCWSTR(text.as_ptr()),
+                                PCWSTR(cap.as_ptr()),
+                                MB_OK | MB_ICONWARNING,
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        self.update_service = None;
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+
+    pub fn show_settings_window(&mut self) {
+        if self.editor.is_some() {
+            self.commit_editor();
+            if self.editor.is_some() {
+                return;
+            }
+        }
+        self.modal = Some(Modal::Settings);
+        self.layout_menu_open = false;
+        self.layout_flyout = None;
+        self.invalidate();
+    }
+
+    pub fn sync_wallpaper_timer(&mut self) {
+        if self.hwnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            if self.core.settings.canvas_wallpaper {
+                let _ = SetTimer(Some(self.hwnd), TIMER_WALLPAPER, 2000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_WALLPAPER);
+            }
+        }
+    }
+
+    pub fn refresh_desktop_wallpaper(&mut self, announce: bool) {
+        if !self.core.settings.canvas_wallpaper {
+            return;
+        }
+        let Some(source) = desktop_wallpaper_source() else {
+            if self.wallpaper_source.is_some() {
+                self.gdip.clear_background();
+                self.wallpaper_source = None;
+                self.background_generation = self.background_generation.wrapping_add(1);
+                self.invalidate();
+            }
+            if announce {
+                self.set_status("当前桌面壁纸不是可读取的图片文件", true);
+            }
+            return;
+        };
+        if self.wallpaper_source.as_ref() == Some(&source) {
+            return;
+        }
+        match self.gdip.load_background(&source.path) {
+            Ok(()) => {
+                self.wallpaper_source = Some(source);
+                self.background_generation = self.background_generation.wrapping_add(1);
+                if announce {
+                    self.set_status("画布背景正在跟随当前 Windows 桌面壁纸", false);
+                }
+                self.invalidate();
+            }
+            Err(e) => {
+                if announce {
+                    self.set_status(format!("无法读取当前桌面壁纸：{e}"), true);
+                }
+            }
+        }
+    }
+
+    pub fn reset_frame_stats(&mut self) {
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.moves = 0;
+            stats.frames = 0;
+            stats.physics_ns = 0;
+            stats.paint_ns = 0;
+            stats.bg_ns = 0;
+            stats.canvas_ns = 0;
+            stats.chrome_ns = 0;
+            stats.present_ns = 0;
+            stats.last_frame = None;
+            stats.gaps_ms.clear();
+        }
+    }
+
     pub fn ensure_timer(&mut self) {
         if !self.timer_on && !self.hwnd.0.is_null() {
             unsafe {
@@ -572,9 +1193,8 @@ impl WinApp {
         }
     }
 
-    /// Event-driven half of the animation loop: mouse moves and wheel events call this
-    /// immediately, so high-rate input can never starve the low-priority WM_TIMER queue while
-    /// the user is dragging. WM_TIMER remains responsible for the post-release tail.
+    /// Advance springs at most once per actual frame. Directly dragged cards already follow the
+    /// pointer on every input event; the paint frame advances their tethers and settling springs.
     pub fn pump_motion(&mut self) {
         if self.core.settings.view != ViewMode::Canvas {
             return;
@@ -588,6 +1208,7 @@ impl WinApp {
         if dt <= 0.0 {
             return;
         }
+        let physics_start = Instant::now();
         let mut changed = false;
         if self.core.camera.is_active() {
             let _ = self.core.camera.step(dt);
@@ -599,24 +1220,26 @@ impl WinApp {
                 changed = true;
             }
         }
-        if changed {
-            self.invalidate();
-            if self.core.jelly.as_ref().is_some_and(|j| j.is_active())
-                || self.core.camera.is_active()
-            {
-                self.ensure_timer();
-            }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.physics_ns += physics_start.elapsed().as_nanos();
+        }
+        if changed
+            && (self.core.jelly.as_ref().is_some_and(|j| j.is_active())
+                || self.core.camera.is_active())
+        {
+            self.ensure_timer();
         }
     }
 
     pub fn stop_timer_if_idle(&mut self) {
         let scanning = self.scanning || self.deep_rx.is_some();
+        let updating = self.update_service.is_some();
         let animating = self.core.settings.view == ViewMode::Canvas
             && self.core.settings.canvas_mode == CanvasMode::Life
             && self.core.settings.animation
             && (self.core.jelly.as_ref().is_some_and(|j| j.is_active())
                 || self.core.camera.is_active());
-        if !scanning && !animating && self.timer_on {
+        if !scanning && !animating && !updating && self.timer_on {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_FRAME);
             }
@@ -679,7 +1302,7 @@ impl WinApp {
                         && self.core.settings.view == ViewMode::Canvas
                         && self.core.settings.canvas_mode == CanvasMode::Life
                         && self.auto_fit
-                        && !self.core.settings.manual_layout
+                        && !self.core.manual_layout()
                     {
                         self.fit_overview();
                     }
@@ -702,6 +1325,14 @@ impl WinApp {
                 }
                 LRESULT(0)
             }
+            WM_NCCALCSIZE => {
+                if wparam.0 != 0 {
+                    LRESULT(0)
+                } else {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                }
+            }
+            WM_NCHITTEST => self.nonclient_hit_test(lparam),
             WM_PAINT => {
                 self.on_paint(hwnd);
                 LRESULT(0)
@@ -709,6 +1340,8 @@ impl WinApp {
             WM_TIMER => {
                 if wparam.0 == TIMER_FRAME {
                     self.on_timer(hwnd);
+                } else if wparam.0 == TIMER_WALLPAPER {
+                    self.refresh_desktop_wallpaper(false);
                 }
                 LRESULT(0)
             }
@@ -731,6 +1364,12 @@ impl WinApp {
             }
             WM_MOUSEMOVE => {
                 self.on_mouse_move(hwnd, lparam);
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                if self.hover_action.take().is_some() {
+                    self.invalidate();
+                }
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
@@ -777,16 +1416,10 @@ impl WinApp {
                 LRESULT(0)
             }
             WM_CLOSE => {
-                // Closing the window is an implicit commit of an open rename/notes editor.
-                // If validation fails (empty/duplicate folder name), keep the editor focused.
-                if self.editor.is_some() {
-                    self.commit_editor();
-                    if self.editor.is_some() {
-                        return LRESULT(0);
-                    }
-                }
-                self.save_window_state();
-                let _ = DestroyWindow(hwnd);
+                self.layout_menu_open = false;
+                self.layout_flyout = None;
+                self.modal = Some(Modal::CloseConfirm);
+                self.invalidate();
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -969,6 +1602,7 @@ impl WinApp {
     }
 
     pub fn on_timer(&mut self, hwnd: HWND) {
+        self.poll_update_events();
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
@@ -1122,6 +1756,35 @@ impl WinApp {
 
 impl Drop for WinApp {
     fn drop(&mut self) {
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.gaps_ms.sort_by(|a, b| a.total_cmp(b));
+            let pct = |p: f32| -> f32 {
+                if stats.gaps_ms.is_empty() {
+                    0.0
+                } else {
+                    stats.gaps_ms[((stats.gaps_ms.len() - 1) as f32 * p) as usize]
+                }
+            };
+            let avg_paint = if stats.frames > 0 {
+                stats.paint_ns as f64 / stats.frames as f64 / 1_000_000.0
+            } else {
+                0.0
+            };
+            eprintln!(
+                "[woodnote-frame] moves={} paints={} paint_avg_ms={:.2} bg_ms={:.1} canvas_ms={:.1} chrome_ms={:.1} present_ms={:.1} physics_ms={:.1} gap_p50_ms={:.2} gap_p95_ms={:.2} gap_max_ms={:.2}",
+                stats.moves,
+                stats.frames,
+                avg_paint,
+                stats.bg_ns as f64 / 1_000_000.0,
+                stats.canvas_ns as f64 / 1_000_000.0,
+                stats.chrome_ns as f64 / 1_000_000.0,
+                stats.present_ns as f64 / 1_000_000.0,
+                stats.physics_ns as f64 / 1_000_000.0,
+                pct(0.50),
+                pct(0.95),
+                stats.gaps_ms.last().copied().unwrap_or(0.0)
+            );
+        }
         if let Some(c) = &self.deep_cancel {
             c.store(true, Ordering::Relaxed);
         }
@@ -1139,6 +1802,9 @@ impl Drop for WinApp {
             let _ = DeleteObject(HGDIOBJ(self.editor_brush.0));
             if self.owns_font {
                 let _ = DeleteObject(self.hfont);
+            }
+            if !self.editor_owned_font.0.is_null() {
+                let _ = DeleteObject(self.editor_owned_font);
             }
         }
         self.gdip.end();
