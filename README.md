@@ -1,6 +1,6 @@
 # 木笺 · Woodnote
 
-当前版本：`v0.4.0-preview.2 · 公开预览`
+当前版本：`v0.4.0-preview.3 · 公开预览`
 
 GitHub：<https://github.com/mwell3671/woodnote>
 

@@ -63,6 +63,8 @@ pub struct Jelly {
     /// Anchor plus every visible descendant dragged rigidly with it.
     pub drag_group: Vec<String>,
     drag_origins: HashMap<String, Vec2>,
+    /// Parent → child links inside a dragged folder, with their rest offset at drag start.
+    drag_links: Vec<(String, String, Vec2)>,
     drag_target: Vec2,
     active: bool,
 }
@@ -174,6 +176,7 @@ impl Jelly {
             drag_key: None,
             drag_group: Vec::new(),
             drag_origins: HashMap::new(),
+            drag_links: Vec::new(),
             drag_target: Vec2::default(),
             active: false,
         };
@@ -305,6 +308,7 @@ impl Jelly {
             self.drag_key = None;
             self.drag_group.clear();
             self.drag_origins.clear();
+            self.drag_links.clear();
         }
         self.drag_group.retain(|k| self.nodes.contains_key(k));
         if keep_motion && changed {
@@ -323,6 +327,7 @@ impl Jelly {
         self.drag_key = None;
         self.drag_group.clear();
         self.drag_origins.clear();
+        self.drag_links.clear();
         for n in &layout.nodes {
             if let Some(s) = self.nodes.get_mut(&n.key) {
                 s.pos = Vec2::new(n.x, n.y);
@@ -360,10 +365,26 @@ impl Jelly {
         self.drag_key = Some(anchor.clone());
         self.drag_group.clear();
         self.drag_origins.clear();
+        self.drag_links.clear();
         for key in keys {
             if let Some(node) = self.nodes.get(key) {
                 self.drag_group.push(key.clone());
                 self.drag_origins.insert(key.clone(), node.pos);
+            }
+        }
+        for edge in &self.edges {
+            if !self.drag_group.contains(&edge.from) || !self.drag_group.contains(&edge.to) {
+                continue;
+            }
+            if let (Some(parent), Some(child)) = (
+                self.drag_origins.get(&edge.from),
+                self.drag_origins.get(&edge.to),
+            ) {
+                self.drag_links.push((
+                    edge.from.clone(),
+                    edge.to.clone(),
+                    Vec2::new(child.x - parent.x, child.y - parent.y),
+                ));
             }
         }
         self.move_drag_group(pointer_world, grab_offset);
@@ -373,23 +394,13 @@ impl Jelly {
         let Some(anchor) = self.drag_key.clone() else {
             return;
         };
-        let Some(origin) = self.drag_origins.get(&anchor).copied() else {
-            return;
-        };
         self.drag_target = Vec2::new(
             pointer_world.x - grab_offset.x,
             pointer_world.y - grab_offset.y,
         );
-        let dx = self.drag_target.x - origin.x;
-        let dy = self.drag_target.y - origin.y;
-        for key in &self.drag_group {
-            let Some(&base) = self.drag_origins.get(key) else {
-                continue;
-            };
-            if let Some(node) = self.nodes.get_mut(key) {
-                node.pos = Vec2::new(base.x + dx, base.y + dy);
-                node.vel = Vec2::default();
-            }
+        if let Some(node) = self.nodes.get_mut(&anchor) {
+            node.pos = self.drag_target;
+            node.vel = Vec2::default();
         }
         for e in &mut self.edges {
             if self.drag_group.iter().any(|k| k == &e.from || k == &e.to) {
@@ -409,6 +420,7 @@ impl Jelly {
         self.drag_key = None;
         self.drag_group.clear();
         self.drag_origins.clear();
+        self.drag_links.clear();
         self.active = true;
     }
 
@@ -525,9 +537,31 @@ impl Jelly {
         let substeps = (dt / MAX_STEP).ceil().max(1.0) as usize;
         let h = dt / substeps as f32;
         for _ in 0..substeps {
-            // Free nodes spring to their rest targets. Cards under the pointer are already at
-            // their direct-manipulation positions and are left untouched until release.
-            let held = &self.drag_group;
+            // While a folder is dragged, only the folder under the pointer is held. Its
+            // descendants are real masses pulled by their parent's *current* position plus
+            // the rest offset captured at drag start. A chain therefore lags, accelerates
+            // and overshoots; the links no longer just paint a decorative wobble.
+            let links = self.drag_links.clone();
+            for (parent_key, child_key, offset) in &links {
+                let Some(parent_pos) = self.nodes.get(parent_key).map(|n| n.pos) else {
+                    continue;
+                };
+                let target = Vec2::new(parent_pos.x + offset.x, parent_pos.y + offset.y);
+                if let Some(n) = self.nodes.get_mut(child_key) {
+                    if n.spawn_delay > 0.0 {
+                        continue;
+                    }
+                    let ax = (target.x - n.pos.x) * NODE_K - n.vel.x * NODE_C;
+                    let ay = (target.y - n.pos.y) * NODE_K - n.vel.y * NODE_C;
+                    n.vel.x += ax * h;
+                    n.vel.y += ay * h;
+                    n.pos.x += n.vel.x * h;
+                    n.pos.y += n.vel.y * h;
+                }
+            }
+            // Free nodes spring to their rest targets. The dragged folder under the pointer
+            // stays at its direct-manipulation position until release.
+            let held_anchor = self.drag_key.as_deref();
             for (key, n) in self.nodes.iter_mut() {
                 if n.spawn_delay > 0.0 {
                     // Waiting behind the parent: stays hidden until its turn to pop out.
@@ -535,7 +569,9 @@ impl Jelly {
                     n.vel = Vec2::default();
                     continue;
                 }
-                if held.iter().any(|k| k == key) {
+                if held_anchor == Some(key.as_str())
+                    || self.drag_links.iter().any(|(_, child, _)| child == key)
+                {
                     continue;
                 }
                 let (k, c) = if n.sprouting {
@@ -1114,41 +1150,94 @@ mod tests {
     }
 
     #[test]
-    fn folder_drag_moves_its_visible_subtree_rigidly_on_the_same_event() {
-        let l = layout_with_one_app();
-        let folder0 = l.node("cat01").unwrap();
-        let app0 = l.node("app").unwrap();
+    fn folder_drag_pulls_descendants_through_the_spring_chain_not_rigidly() {
+        let mut tree = FolderTree::default_tree();
+        let nested_id = tree.create("cat02", "Nested").unwrap();
+        let mut c = Catalog::new();
+        c.insert_or_replace(AppItem {
+            id: "deep".into(),
+            kind: ItemKind::Exe,
+            name: "Deep".into(),
+            folder_id: nested_id.clone(),
+            target: r"C:\deep.exe".into(),
+            args: String::new(),
+            notes: String::new(),
+            hidden: false,
+            pinned: true,
+            folder_locked: false,
+            status: "normal".into(),
+            version: String::new(),
+            publisher: String::new(),
+            source: "t".into(),
+        });
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        let l = compute_layout(&c, &tree, &v);
+        let folder0 = l.node("cat02").unwrap().clone();
+        let nested0 = l.node(&nested_id).unwrap().clone();
+        let deep0 = l.node("deep").unwrap().clone();
         let mut j = Jelly::new(&l);
-        let pointer = Vec2::new(folder0.x + 50.0 + 150.0, folder0.y + 25.0 + 95.0);
+        let pointer = Vec2::new(folder0.x + 50.0 + 180.0, folder0.y + 25.0 + 70.0);
         let grab = Vec2::new(50.0, 25.0);
-        j.begin_drag_group(&["cat01".into(), "app".into()], pointer, grab);
-        let folder1 = j.node_pos("cat01").unwrap();
-        let app1 = j.node_pos("app").unwrap();
-        let dx = 150.0;
-        let dy = 95.0;
-        assert!(
-            (folder1.x - (folder0.x + dx)).abs() < 0.01
-                && (folder1.y - (folder0.y + dy)).abs() < 0.01
+        j.begin_drag_group(
+            &["cat02".into(), nested_id.clone(), "deep".into()],
+            pointer,
+            grab,
         );
-        assert!(
-            (app1.x - (app0.x + dx)).abs() < 0.01 && (app1.y - (app0.y + dy)).abs() < 0.01,
-            "child card must travel with its folder on the same event"
-        );
-        // A timer tick during the hold must not drag the real cards away from the pointer.
+        let folder1 = j.node_pos("cat02").unwrap();
+        let nested1 = j.node_pos(&nested_id).unwrap();
+        let deep1 = j.node_pos("deep").unwrap();
+        assert!((folder1.x - (folder0.x + 180.0)).abs() < 0.01);
+        assert!((nested1.x - nested0.x).abs() < 0.001 && (deep1.x - deep0.x).abs() < 0.001);
+
         j.step(1.0 / 60.0);
-        assert!((j.node_pos("app").unwrap().x - app1.x).abs() < 0.001);
+        let nested2 = j.node_pos(&nested_id).unwrap();
+        let deep2 = j.node_pos("deep").unwrap();
+        let nested_move = (nested2.x - nested0.x).abs();
+        let deep_move = (deep2.x - deep0.x).abs();
+        assert!(
+            nested_move > 0.01 && nested_move < 180.0 * 0.5,
+            "child should lag and accelerate, moved {nested_move}"
+        );
+        assert!(
+            deep_move < nested_move,
+            "grandchild must be pulled by the lagging child, deep={deep_move} child={nested_move}"
+        );
+        assert!(j.nodes[&nested_id].vel.x.abs() > 0.0);
+        for _ in 0..12 {
+            j.step(1.0 / 60.0);
+        }
+        let nested3 = j.node_pos(&nested_id).unwrap();
+        assert!(
+            (nested3.x - nested0.x).abs() > nested_move,
+            "child keeps accelerating under the stretched spring"
+        );
+        assert!((j.node_pos("cat02").unwrap().x - folder1.x).abs() < 0.001);
+
         j.end_drag();
-        for _ in 0..500 {
+        for _ in 0..700 {
             j.step(1.0 / 60.0);
             if !j.is_active() {
                 break;
             }
         }
         assert!(!j.is_active());
-        let back_folder = j.node_pos("cat01").unwrap();
-        let back_app = j.node_pos("app").unwrap();
-        assert!((back_folder.x - folder0.x).abs() < 0.1 && (back_folder.y - folder0.y).abs() < 0.1);
-        assert!((back_app.x - app0.x).abs() < 0.1 && (back_app.y - app0.y).abs() < 0.1);
+        for (key, original) in [
+            ("cat02", &folder0),
+            (nested_id.as_str(), &nested0),
+            ("deep", &deep0),
+        ] {
+            let back = j.node_pos(key).unwrap();
+            assert!(
+                (back.x - original.x).abs() < 0.15,
+                "{key} x {}",
+                back.x - original.x
+            );
+            assert!(
+                (back.y - original.y).abs() < 0.15,
+                "{key} y {}",
+                back.y - original.y
+            );
+        }
     }
 
     #[test]
