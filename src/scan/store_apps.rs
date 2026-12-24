@@ -74,6 +74,7 @@ pub fn scan_store_apps() -> Result<Vec<AppItem>, String> {
                         notes: String::new(),
                         hidden: false,
                         pinned: false,
+                        folder_locked: false,
                         status: "normal".into(),
                         version: String::new(),
                         publisher: String::new(),

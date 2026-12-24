@@ -167,9 +167,12 @@ pub struct Settings {
     /// Revision of the automatic canvas layout. Older saved cameras are refitted once when the
     /// geometry changes (for example the radial fan replacing the single-column tree).
     pub canvas_layout_rev: u32,
+    /// One-time revision of the offline classifier for old rows left in 待分类.
+    pub auto_classify_rev: u32,
 }
 
 pub const CANVAS_LAYOUT_REV: u32 = 3;
+pub const AUTO_CLASSIFY_REV: u32 = 1;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -194,6 +197,7 @@ impl Default for Settings {
             canvas_wallpaper: false,
             auto_update: true,
             canvas_layout_rev: 0,
+            auto_classify_rev: 0,
         }
     }
 }
@@ -244,6 +248,7 @@ impl Settings {
             ("canvas_wallpaper", bool_s(self.canvas_wallpaper)),
             ("auto_update", bool_s(self.auto_update)),
             ("canvas_layout_rev", self.canvas_layout_rev.to_string()),
+            ("auto_classify_rev", self.auto_classify_rev.to_string()),
         ];
         let mut rows = vec![HEADER.iter().map(|s| s.to_string()).collect::<Vec<_>>()];
         for (k, v) in pairs {
@@ -308,6 +313,7 @@ impl Settings {
                 "canvas_wallpaper" => s.canvas_wallpaper = v == "1",
                 "auto_update" => s.auto_update = v != "0",
                 "canvas_layout_rev" => s.canvas_layout_rev = v.parse().unwrap_or(0),
+                "auto_classify_rev" => s.auto_classify_rev = v.parse().unwrap_or(0),
                 _ => {}
             }
         }

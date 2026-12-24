@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod catalog;
+pub mod classify;
 pub mod folders;
 pub mod launch;
 pub mod layout;

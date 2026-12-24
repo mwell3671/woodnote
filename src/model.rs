@@ -61,6 +61,9 @@ pub struct AppItem {
     pub notes: String,
     pub hidden: bool,
     pub pinned: bool,
+    /// The user placed this item in its current folder. Automatic classification
+    /// and the one-time legacy inbox pass must never move it again.
+    pub folder_locked: bool,
     /// normal | deep_unclaimed | deep_claimed
     pub status: String,
     pub version: String,

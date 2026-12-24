@@ -163,6 +163,7 @@ pub struct ScanReport {
     pub matched_pinned: usize,
     pub arp_only: usize,
     pub skipped_duplicate: usize,
+    pub auto_classified: usize,
 }
 
 /// True when a launch target still looks usable. Used only to decide whether a pinned
@@ -271,10 +272,25 @@ pub fn merge_scan(
 /// hide every auto item that came from the missing source.
 pub fn merge_scan_with_completeness(
     catalog: &mut Catalog,
-    mut live: Vec<AppItem>,
+    live: Vec<AppItem>,
     records: Vec<RegistryRecord>,
     prune_missing: bool,
 ) -> ScanReport {
+    merge_scan_with_classifier(catalog, live, records, prune_missing, |_| None)
+}
+
+/// Merge a scan while letting the caller propose a category for newly discovered
+/// launchable rows. Existing rows always keep their current category.
+pub fn merge_scan_with_classifier<F>(
+    catalog: &mut Catalog,
+    mut live: Vec<AppItem>,
+    records: Vec<RegistryRecord>,
+    prune_missing: bool,
+    classify: F,
+) -> ScanReport
+where
+    F: Fn(&AppItem) -> Option<&'static str>,
+{
     let mut report = ScanReport::default();
 
     // Deduplicate within the live batch by id, preferring an item that carries a friendly source.
@@ -471,7 +487,13 @@ pub fn merge_scan_with_completeness(
         if !existed {
             let had_dormant_row = catalog.get(&item.id).is_some();
             if !had_dormant_row {
-                item.folder_id = default_auto_folder(item.kind).to_string();
+                match classify(&item) {
+                    Some(folder) => {
+                        item.folder_id = folder.to_string();
+                        report.auto_classified += 1;
+                    }
+                    None => item.folder_id = default_auto_folder(item.kind).to_string(),
+                }
             }
             item.pinned = false;
             item.status = "normal".into();
@@ -555,6 +577,7 @@ pub fn merge_scan_with_completeness(
             notes: String::new(),
             hidden: false,
             pinned: false,
+            folder_locked: false,
             status: "normal".into(),
             version: rec.version.clone(),
             publisher: rec.publisher.clone(),
@@ -645,6 +668,7 @@ pub fn claim_if_needed(catalog: &mut Catalog, id: &str, new_folder: &str) -> boo
         it.pinned = true;
     }
     it.folder_id = new_folder.to_string();
+    it.folder_locked = true;
     true
 }
 
@@ -663,6 +687,7 @@ mod tests {
             notes: String::new(),
             hidden: false,
             pinned: false,
+            folder_locked: false,
             status: "normal".into(),
             version: String::new(),
             publisher: String::new(),
@@ -694,6 +719,118 @@ mod tests {
         assert_eq!(c.items[0].id, r"exe:c:\demo\demo.exe|");
         assert_eq!(report.skipped_duplicate, 1);
         assert_eq!(c.items[0].folder_id, F_INBOX);
+    }
+
+    #[test]
+    fn new_live_items_are_classified_but_unknowns_and_registry_only_are_not() {
+        let mut c = Catalog::new();
+        let mut photo = item(
+            "",
+            ItemKind::Exe,
+            "Adobe Photoshop 2026",
+            r"C:\Program Files\Adobe\Adobe Photoshop 2026\Photoshop.exe",
+            "",
+        );
+        photo.source = "开始菜单".into();
+        let unknown = item(
+            "",
+            ItemKind::Exe,
+            "MysteryWidget",
+            r"C:\Green\MysteryWidget.exe",
+            "",
+        );
+        let mut rec = RegistryRecord {
+            key: r"HKLM\Vendor\Leftover".into(),
+            name: "Leftover Runtime".into(),
+            ..RegistryRecord::default()
+        };
+        rec.system_component = false;
+        let report = merge_scan_with_classifier(
+            &mut c,
+            vec![photo, unknown],
+            vec![rec],
+            true,
+            crate::classify::classify,
+        );
+        let photo = c
+            .items
+            .iter()
+            .find(|i| i.name == "Adobe Photoshop 2026")
+            .unwrap();
+        let unknown = c.items.iter().find(|i| i.name == "MysteryWidget").unwrap();
+        let leftover = c
+            .items
+            .iter()
+            .find(|i| i.name == "Leftover Runtime")
+            .unwrap();
+        assert_eq!(photo.folder_id, "cat03");
+        assert_eq!(unknown.folder_id, F_INBOX);
+        assert_eq!(leftover.folder_id, F_INSTALLED_ONLY);
+        assert_eq!(report.auto_classified, 1);
+    }
+
+    #[test]
+    fn classifier_never_overwrites_existing_or_dormant_folders() {
+        let mut c = Catalog::new();
+        let mut photo = item(
+            "exe:c:\\photoshop.exe|",
+            ItemKind::Exe,
+            "Photoshop",
+            r"C:\photoshop.exe",
+            "",
+        );
+        photo.folder_id = "cat01".into();
+        photo.notes = "我就要放办公".into();
+        c.insert_or_replace(photo);
+        let mut sleepy = item(
+            "exe:c:\\old-music.exe|",
+            ItemKind::Exe,
+            "PotPlayer",
+            r"C:\old-music.exe",
+            "",
+        );
+        sleepy.folder_id = "cat01".into();
+        sleepy.status = "dormant".into();
+        sleepy.notes = "旧备注".into();
+        c.insert_or_replace(sleepy);
+        let live = vec![
+            item("", ItemKind::Exe, "Photoshop 2026", r"C:\photoshop.exe", ""),
+            item("", ItemKind::Exe, "PotPlayer", r"C:\old-music.exe", ""),
+        ];
+        let report =
+            merge_scan_with_classifier(&mut c, live, vec![], true, crate::classify::classify);
+        let photo = c.get("exe:c:\\photoshop.exe|").unwrap();
+        let revived = c.get("exe:c:\\old-music.exe|").unwrap();
+        assert_eq!(photo.folder_id, "cat01");
+        assert_eq!(photo.notes, "我就要放办公");
+        assert_eq!(revived.folder_id, "cat01");
+        assert_eq!(revived.notes, "旧备注");
+        assert_eq!(revived.status, "normal");
+        assert_eq!(report.auto_classified, 0);
+    }
+
+    #[test]
+    fn existing_unclassified_items_are_not_reclassified_on_later_scans() {
+        let mut c = Catalog::new();
+        let mut old = item(
+            "exe:c:\\later.exe|",
+            ItemKind::Exe,
+            "OldName",
+            r"C:\later.exe",
+            "",
+        );
+        old.folder_id = F_INBOX.into();
+        c.insert_or_replace(old);
+        let scanned = item("", ItemKind::Exe, "Photoshop", r"C:\later.exe", "");
+        let report = merge_scan_with_classifier(
+            &mut c,
+            vec![scanned],
+            vec![],
+            true,
+            crate::classify::classify,
+        );
+        assert_eq!(c.get("exe:c:\\later.exe|").unwrap().folder_id, F_INBOX);
+        assert_eq!(report.auto_classified, 0);
     }
 
     #[test]

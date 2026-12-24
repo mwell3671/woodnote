@@ -6,7 +6,9 @@ use crate::folders::{FolderTree, F_INBOX, F_SYSTEM, ROOT};
 use crate::layout::{ManualLayout, ManualLayouts, NodeSizes};
 use crate::merge::{claim_if_needed, RegistryRecord, ScanReport};
 use crate::model::AppItem;
-use crate::settings::{is_managed_canvas_background, CanvasMode, CanvasPreset, Settings, ViewMode};
+use crate::settings::{
+    is_managed_canvas_background, CanvasMode, CanvasPreset, Settings, ViewMode, AUTO_CLASSIFY_REV,
+};
 use crate::ui::layout::{compute_layout_with_options, manual_layout_nodes_with_options, Layout};
 use crate::ui::outline::{build_outline, OutlineRow};
 use crate::ui::physics::{CameraSpring, Jelly};
@@ -79,12 +81,19 @@ impl App {
         } else {
             FolderTree::default_tree()
         };
-        let catalog = Catalog::load_or_default(&paths.catalog)?;
+        let mut catalog = Catalog::load_or_default(&paths.catalog)?;
+        let mut settings = Settings::load(&paths.settings).unwrap_or_default();
+        if settings.auto_classify_rev < AUTO_CLASSIFY_REV {
+            let changed = crate::classify::classify_unplaced(&mut catalog, &folders);
+            if changed == 0 || catalog.save(&paths.catalog).is_ok() {
+                settings.auto_classify_rev = AUTO_CLASSIFY_REV;
+                let _ = settings.save(&paths.settings);
+            }
+        }
         let v = ViewOptions::default();
         let view = build_view(&catalog, &folders, &v);
         let rows = build_outline(&catalog, &folders, &view);
         let canvas_collapsed = load_canvas_collapsed(&paths.canvas_state, &folders);
-        let mut settings = Settings::load(&paths.settings).unwrap_or_default();
         let sizes = NodeSizes::load(&paths.sizes).unwrap_or_default();
         let mut manuals = ManualLayouts::load(&paths.layouts).unwrap_or_default();
         if !paths.layouts.exists() && paths.layout.exists() {
@@ -695,8 +704,9 @@ impl App {
         elapsed_ms: u128,
     ) -> Result<(), String> {
         self.scan_summary = format!(
-            "本次新增 {} · 已更新 {} · 仅安装记录 {} · {:.2}s",
+            "本次新增 {} · 自动归类 {} · 已更新 {} · 仅安装记录 {} · {:.2}s",
             report.added,
+            report.auto_classified,
             report.updated,
             report.arp_only,
             elapsed_ms as f64 / 1000.0
@@ -756,11 +766,58 @@ mod tests {
             notes: String::new(),
             hidden: false,
             pinned: true,
+            folder_locked: false,
             status: "normal".into(),
             version: String::new(),
             publisher: String::new(),
             source: "t".into(),
         }
+    }
+
+    #[test]
+    fn legacy_inbox_is_classified_once_and_later_manual_inbox_move_is_kept() {
+        let dir = tmpdir("auto_classify_once");
+        {
+            let mut app = App::load(&dir).unwrap();
+            let mut auto_photo = sample("auto-photo", "Adobe Photoshop 2026", F_INBOX);
+            auto_photo.pinned = false;
+            auto_photo.target = r"C:\Program Files\Adobe\Adobe Photoshop 2026\Photoshop.exe".into();
+            app.catalog.insert_or_replace(auto_photo);
+            app.catalog
+                .insert_or_replace(sample("fixed-photo", "Adobe Photoshop 2026", F_INBOX));
+            app.catalog
+                .insert_or_replace(sample("manual-photo", "Adobe Photoshop 2026", "cat01"));
+            app.save_catalog().unwrap();
+            let mut old_settings = app.settings.clone();
+            old_settings.auto_classify_rev = 0;
+            old_settings.save(&app.paths.settings).unwrap();
+        }
+        {
+            let mut app = App::load(&dir).unwrap();
+            assert_eq!(app.catalog.get("auto-photo").unwrap().folder_id, "cat03");
+            assert_eq!(app.catalog.get("fixed-photo").unwrap().folder_id, F_INBOX);
+            assert_eq!(app.catalog.get("manual-photo").unwrap().folder_id, "cat01");
+            assert_eq!(
+                app.settings.auto_classify_rev,
+                crate::settings::AUTO_CLASSIFY_REV
+            );
+            app.move_item_to("auto-photo", F_INBOX).unwrap();
+            assert_eq!(app.catalog.get("auto-photo").unwrap().folder_id, F_INBOX);
+            assert!(app.catalog.get("auto-photo").unwrap().folder_locked);
+            assert!(!app.catalog.get("auto-photo").unwrap().pinned);
+            // Even if settings.tsv is lost or reset later, the per-item lock still
+            // prevents the migration from undoing the user's deliberate move.
+            let mut reset_settings = app.settings.clone();
+            reset_settings.auto_classify_rev = 0;
+            reset_settings.save(&app.paths.settings).unwrap();
+        }
+        let app = App::load(&dir).unwrap();
+        assert_eq!(
+            app.catalog.get("auto-photo").unwrap().folder_id,
+            F_INBOX,
+            "after the one-time migration a deliberate move back to inbox must stay there"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

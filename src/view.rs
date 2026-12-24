@@ -267,6 +267,7 @@ mod tests {
             notes: notes.into(),
             hidden: false,
             pinned: true,
+            folder_locked: false,
             status: "normal".into(),
             version: String::new(),
             publisher: String::new(),

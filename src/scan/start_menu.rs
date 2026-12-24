@@ -227,6 +227,7 @@ pub fn scan_roots_checked(roots: &[PathBuf]) -> (Vec<AppItem>, bool) {
             notes: String::new(),
             hidden: false,
             pinned: false,
+            folder_locked: false,
             status: "normal".into(),
             version: String::new(),
             publisher: String::new(),

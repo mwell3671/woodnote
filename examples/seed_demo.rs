@@ -154,6 +154,7 @@ fn main() {
                 notes: (*notes).to_string(),
                 hidden: false,
                 pinned: true,
+                folder_locked: false,
                 status: "normal".into(),
                 version: String::new(),
                 publisher: String::new(),

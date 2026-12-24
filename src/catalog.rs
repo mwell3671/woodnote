@@ -5,7 +5,23 @@ use crate::folders::{FolderTree, F_INBOX, F_INSTALLED_ONLY, F_PENDING, F_SYSTEM}
 use crate::model::{AppItem, ItemKind};
 use crate::tsv::{read_tsv, write_tsv_atomic};
 
-const HEADER: [&str; 13] = [
+const HEADER: [&str; 14] = [
+    "id",
+    "kind",
+    "name",
+    "folder_id",
+    "target",
+    "args",
+    "notes",
+    "hidden",
+    "pinned",
+    "status",
+    "version",
+    "publisher",
+    "source",
+    "folder_locked",
+];
+const PREVIOUS_HEADER: [&str; 13] = [
     "id",
     "kind",
     "name",
@@ -72,6 +88,7 @@ impl Catalog {
         for item in &mut self.items {
             if item.folder_id == old_folder {
                 item.folder_id = new_folder.to_string();
+                item.folder_locked = true;
                 n += 1;
             }
         }
@@ -102,6 +119,8 @@ impl Catalog {
         };
         i.folder_id = folder.to_string();
         i.pinned = true;
+        i.folder_locked = true;
+
         i.status = "normal".into();
         true
     }
@@ -156,6 +175,11 @@ impl Catalog {
                 i.version.clone(),
                 i.publisher.clone(),
                 i.source.clone(),
+                if i.folder_locked {
+                    "1".into()
+                } else {
+                    "0".into()
+                },
             ]);
         }
         rows
@@ -166,13 +190,18 @@ impl Catalog {
             return Err("catalog.tsv 为空".into());
         }
         let header: Vec<&str> = rows[0].iter().map(|s| s.as_str()).collect();
-        if header != HEADER {
+        let has_folder_locks = if header == HEADER {
+            true
+        } else if header == PREVIOUS_HEADER {
+            false
+        } else {
             return Err(format!("catalog.tsv 表头不符：{:?}", header));
-        }
+        };
+        let expected_columns = if has_folder_locks { 14 } else { 13 };
         let mut items = Vec::new();
         let mut seen = HashSet::new();
         for (ln, row) in rows.iter().enumerate().skip(1) {
-            if row.len() != HEADER.len() {
+            if row.len() != expected_columns {
                 return Err(format!("catalog.tsv 第 {} 行列数错误", ln + 1));
             }
             let id = row[0].clone();
@@ -215,6 +244,7 @@ impl Catalog {
                 notes: row[6].clone(),
                 hidden: row[7] == "1",
                 pinned: row[8] == "1",
+                folder_locked: has_folder_locks && row[13] == "1",
                 status: row[9].clone(),
                 version: row[10].clone(),
                 publisher: row[11].clone(),
@@ -303,6 +333,7 @@ impl Catalog {
                 notes: row[5].clone(),
                 hidden: false,
                 pinned: true,
+                folder_locked: false,
                 status: "normal".into(),
                 version: String::new(),
                 publisher: String::new(),
@@ -374,6 +405,7 @@ mod tests {
             notes: "第一行\n第二行\t\"引号\"".into(),
             hidden: false,
             pinned: true,
+            folder_locked: false,
             status: "normal".into(),
             version: "1.2.3".into(),
             publisher: "Acme".into(),
@@ -389,6 +421,27 @@ mod tests {
         let rows = c.to_rows();
         let back = Catalog::from_rows(&rows).unwrap();
         assert_eq!(back.items, vec![it]);
+    }
+
+    #[test]
+    fn previous_thirteen_column_catalog_loads_as_unlocked() {
+        let mut c = Catalog::new();
+        c.insert_or_replace(sample_item("old"));
+        let mut rows = c.to_rows();
+        rows[0] = PREVIOUS_HEADER.iter().map(|s| s.to_string()).collect();
+        for row in rows.iter_mut().skip(1) {
+            row.pop();
+        }
+        let old = Catalog::from_rows(&rows).unwrap();
+        assert_eq!(old.items.len(), 1);
+        assert_eq!(old.items[0].id, "old");
+        assert!(!old.items[0].folder_locked);
+        let rewritten = old.to_rows();
+        assert_eq!(
+            rewritten[0],
+            HEADER.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+        );
+        assert_eq!(rewritten[1][13], "0");
     }
 
     #[test]

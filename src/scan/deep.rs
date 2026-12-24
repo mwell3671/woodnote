@@ -368,6 +368,7 @@ fn walk(
             notes: String::new(),
             hidden: false,
             pinned: false,
+            folder_locked: false,
             status: "normal".into(),
             version: String::new(),
             publisher: String::new(),

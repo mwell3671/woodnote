@@ -1652,11 +1652,15 @@ impl WinApp {
                     let refit_after_scan = self.auto_fit;
                     self.auto_fit = false;
                     let complete = res.batch.statuses.iter().all(|s| s.error.is_none());
-                    let report = woodnote::merge::merge_scan_with_completeness(
+                    let report = woodnote::merge::merge_scan_with_classifier(
                         &mut self.core.catalog,
                         res.batch.live,
                         res.batch.records,
                         complete,
+                        |item| {
+                            woodnote::classify::classify(item)
+                                .filter(|folder| self.core.folders.contains(folder))
+                        },
                     );
                     match self.core.apply_scan_report(&report, res.elapsed_ms) {
                         Ok(()) => {
@@ -1669,9 +1673,10 @@ impl WinApp {
                             if errs.is_empty() {
                                 self.set_status(
                                     format!(
-                                        "刷新完成 · 共 {} 项 · 本次新增 {} · {:.2}s",
+                                        "刷新完成 · 共 {} 项 · 新增 {} · 自动归类 {} · {:.2}s",
                                         self.core.view.total,
                                         report.added,
+                                        report.auto_classified,
                                         res.elapsed_ms as f64 / 1000.0
                                     ),
                                     false,

@@ -238,6 +238,7 @@ pub fn scan_steam() -> Result<Vec<AppItem>, String> {
                 notes: String::new(),
                 hidden: false,
                 pinned: false,
+                folder_locked: false,
                 status: "normal".into(),
                 version: map.get("buildid").cloned().unwrap_or_default(),
                 publisher: String::new(),
