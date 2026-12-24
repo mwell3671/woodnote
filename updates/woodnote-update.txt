@@ -1,7 +1,7 @@
 format=woodnote-update-v1
-version=0.4.0-preview.1
-github=https://github.com/mwell3671/woodnote/releases/download/v0.4.0-preview.1/woodnote.exe
+version=0.4.0-preview.2
+github=https://github.com/mwell3671/woodnote/releases/download/v0.4.0-preview.2/woodnote.exe
 gitee=https://gitee.com/mwell3671/woodnote/raw/main/updates/woodnote.exe
-sha256=e8a0b7b0b89a0e8d8b29b2733b0030fcaf18183387c15ff014b589734d1164d8
-size=1389056
-signature=d591461d7f5c8a811104bc0282226e9fba3c7e2b7ea1a37fba9e9cabe3bb365cc5d0f16c2b761355d05ffdfeae04edbe7524e6305cd8a1153313550ae3a56900
+sha256=7ac2f981f6e83c7f4bf27d0efdfd1c704c463bb3ec7540caeffe5c35abb4024a
+size=1373184
+signature=ddb935bc4f425c19debd04c54222140a2d7b1c342af8f5f0293d20646f2fcda9ec1e06b2cb4eab74ee3b8bc4a74e1207e9a488a4308d2e3f7de45cc51295330e

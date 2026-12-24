@@ -90,11 +90,10 @@ pub fn edge_controls(from: Vec2, to: Vec2) -> (Vec2, Vec2) {
     }
     let (ux, uy) = (dx / dist, dy / dist);
     let handle = (dist * 0.34).clamp(32.0, 170.0);
-    // Petal-like bow: rays above the horizontal axis bow gently down toward it, rays below
-    // bow up. The coefficient is continuous through zero, so dragging across the axis is smooth.
-    let bend = -uy * (dist * 0.11).min(36.0);
-    let ox = -uy * bend;
-    let oy = ux * bend;
+    // Keep the settled curve on the straight parent→child chord. Direction-aware tangents and
+    // the live edge particles still provide softness during dragging/transitions, without a
+    // static petal bow carrying an otherwise ordered edge into a neighbouring branch.
+    let (ox, oy) = (0.0, 0.0);
     (
         Vec2::new(from.x + ux * handle + ox, from.y + uy * handle + oy),
         Vec2::new(to.x - ux * handle + ox, to.y - uy * handle + oy),

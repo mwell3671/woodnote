@@ -289,6 +289,88 @@ mod tests {
         a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
     }
 
+    fn orient(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+    }
+
+    fn segments_cross(a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) -> bool {
+        let eps = 0.001;
+        let o1 = orient(a, b, c);
+        let o2 = orient(a, b, d);
+        let o3 = orient(c, d, a);
+        let o4 = orient(c, d, b);
+        o1 * o2 < -eps && o3 * o4 < -eps
+    }
+
+    fn edge_samples(layout: &Layout, edge: &LayoutEdge) -> Vec<(f32, f32)> {
+        use crate::ui::physics::{edge_controls, rect_edge_anchors};
+        let a = layout.node(&edge.from).unwrap();
+        let b = layout.node(&edge.to).unwrap();
+        let (p0, p3) = rect_edge_anchors((a.x, a.y, a.w, a.h), (b.x, b.y, b.w, b.h));
+        let (c1, c2) = edge_controls(p0, p3);
+        let cubic = |t: f32| {
+            let u = 1.0 - t;
+            let x = u * u * u * p0.x
+                + 3.0 * u * u * t * c1.x
+                + 3.0 * u * t * t * c2.x
+                + t * t * t * p3.x;
+            let y = u * u * u * p0.y
+                + 3.0 * u * u * t * c1.y
+                + 3.0 * u * t * t * c2.y
+                + t * t * t * p3.y;
+            (x, y)
+        };
+        (0..=24).map(|i| cubic(i as f32 / 24.0)).collect()
+    }
+
+    fn assert_repel_planar(layout: &Layout, label: &str) {
+        let samples: Vec<_> = layout
+            .edges
+            .iter()
+            .map(|e| (e, edge_samples(layout, e)))
+            .collect();
+        for i in 0..samples.len() {
+            let (ea, pa) = &samples[i];
+            for (eb, pb) in samples.iter().skip(i + 1) {
+                if ea.from == eb.from || ea.from == eb.to || ea.to == eb.from || ea.to == eb.to {
+                    continue;
+                }
+                for a in pa.windows(2) {
+                    for b in pb.windows(2) {
+                        assert!(
+                            !segments_cross(a[0], a[1], b[0], b[1]),
+                            "{label}: edges {}→{} and {}→{} cross",
+                            ea.from,
+                            ea.to,
+                            eb.from,
+                            eb.to
+                        );
+                    }
+                }
+            }
+        }
+        for (edge, pts) in &samples {
+            for node in &layout.nodes {
+                if node.key == edge.from || node.key == edge.to {
+                    continue;
+                }
+                let inner = (node.x + 1.0, node.y + 1.0, node.w - 2.0, node.h - 2.0);
+                for &(x, y) in pts.iter().skip(2).take(pts.len() - 4) {
+                    assert!(
+                        !(x > inner.0
+                            && x < inner.0 + inner.2
+                            && y > inner.1
+                            && y < inner.1 + inner.3),
+                        "{label}: edge {}→{} passes through unrelated node {}",
+                        edge.from,
+                        edge.to,
+                        node.key
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn layout_has_no_overlap_root_left_edges_match_parents() {
         let mut tree = FolderTree::default_tree();
@@ -629,6 +711,35 @@ mod tests {
         }
         let v = build_view(&c, &tree, &ViewOptions::default());
         (c, tree, v)
+    }
+
+    #[test]
+    fn repel_branches_never_cross_or_run_through_unrelated_cards() {
+        use crate::settings::{CanvasDirection as D, CanvasStyle as S};
+        let (c, tree, v) = dense_flow_fixture();
+        for direction in [D::Right, D::Left, D::Center] {
+            let preset = CanvasPreset::new(direction, S::Repel);
+            let layout = compute_layout_with_options(
+                &c,
+                &tree,
+                &v,
+                &HashSet::new(),
+                preset,
+                &NodeSizes::default(),
+            );
+            assert_repel_planar(&layout, &preset.name());
+            for i in 0..layout.nodes.len() {
+                for j in (i + 1)..layout.nodes.len() {
+                    assert!(
+                        !overlaps(&layout.nodes[i], &layout.nodes[j]),
+                        "{} overlap {} {}",
+                        preset.name(),
+                        layout.nodes[i].key,
+                        layout.nodes[j].key
+                    );
+                }
+            }
+        }
     }
 
     #[test]

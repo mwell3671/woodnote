@@ -438,6 +438,7 @@ impl FanBuilder<'_> {
         }
     }
 
+    #[allow(dead_code)]
     fn relax_overlaps(&mut self) {
         let origin = (ROOT_W * 0.5, ROOT_H * 0.5);
         let dist2 = |n: &RadialNode| -> f32 {
@@ -504,10 +505,130 @@ impl FanBuilder<'_> {
         end
     }
 
+    fn assign_ordered_sectors(&mut self, parent: usize, lo: f32, hi: f32, weighted: bool) {
+        let kids = self.nodes[parent].children.clone();
+        if kids.is_empty() {
+            return;
+        }
+        let total: f32 = if weighted {
+            kids.iter()
+                .map(|&k| self.nodes[k].weight.max(1) as f32)
+                .sum::<f32>()
+                .max(1.0)
+        } else {
+            kids.len() as f32
+        };
+        let mut cursor = lo;
+        for k in kids {
+            let share = if weighted {
+                self.nodes[k].weight.max(1) as f32 / total
+            } else {
+                1.0 / total
+            };
+            let next = cursor + (hi - lo) * share;
+            self.nodes[k].angle = (cursor + next) * 0.5;
+            self.assign_ordered_sectors(k, cursor, next, true);
+            cursor = next;
+        }
+    }
+
+    fn assign_repel_depths(
+        &mut self,
+        parent: usize,
+        top_radii: &[f32],
+        step: f32,
+        center_style: bool,
+    ) {
+        let kids = self.nodes[parent].children.clone();
+        for (slot, k) in kids.into_iter().enumerate() {
+            let radius = if parent == 0 {
+                if center_style {
+                    TOP_BASE_RADIUS + RIPPLE[slot % RIPPLE.len()] * 2.0
+                } else {
+                    top_radii[slot]
+                }
+            } else {
+                self.nodes[parent].radius + step
+            };
+            self.nodes[k].radius = radius;
+            self.assign_repel_depths(k, top_radii, step, center_style);
+        }
+    }
+
+    fn position_repel_tree(&mut self, origin: (f32, f32), stretch: f32, scale: f32) {
+        for node in self.nodes.iter_mut().skip(1) {
+            let radius = node.radius * scale;
+            let (s, c) = node.angle.sin_cos();
+            let cx = origin.0 + radius * c * stretch;
+            let cy = origin.1 + radius * s;
+            node.x = cx - node.w * 0.5;
+            node.y = cy - node.h * 0.5;
+            node.ray_origin = origin;
+        }
+    }
+
+    fn repel_clear(&self) -> bool {
+        let n = self.nodes.len();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if rects_collide(&self.nodes[i], &self.nodes[j], CARD_GAP) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Crossing-free radial repel. Every subtree owns one contiguous angular corridor and
+    /// keeps sibling order; descendants only move farther out in their own corridor. Side
+    /// variants retain the stepped top-level radii but no longer let descendants wander into
+    /// neighbouring branches. A uniform outward scale clears card collisions without
+    /// changing any direction or crossing order.
+    fn place_ordered_repel(&mut self, direction: CanvasDirection, style: CanvasStyle) {
+        let kids = self.nodes[0].children.clone();
+        let n = kids.len();
+        if n == 0 {
+            return;
+        }
+        let origin = (ROOT_W * 0.5, ROOT_H * 0.5);
+        let center = direction == CanvasDirection::Center;
+        let top_radii = if !center && style == CanvasStyle::Repel {
+            self.place_radii(0);
+            kids.iter()
+                .map(|&k| self.nodes[k].radius)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let half = if n <= 1 {
+            0.0
+        } else {
+            ((30.0 + 4.2 * n as f32).min(78.0)).to_radians()
+        };
+        if center {
+            let start = -std::f32::consts::FRAC_PI_2;
+            self.assign_ordered_sectors(0, start, start + std::f32::consts::TAU, true);
+        } else {
+            self.assign_ordered_sectors(0, -half, half, false);
+        }
+        let step = if center { 360.0 } else { 390.0 };
+        self.assign_repel_depths(0, &top_radii, step, center);
+        let stretch = if center { 1.0 } else { HORIZONTAL_STRETCH };
+        let mut scale = 1.0f32;
+        for _ in 0..120 {
+            self.position_repel_tree(origin, stretch, scale);
+            if self.repel_clear() {
+                break;
+            }
+            scale *= 1.06;
+        }
+    }
+
     /// Same-sign soft-body equilibrium: every card repels every other card, while weak
     /// parent-child springs keep branches connected to the root. Unlike angular sectors, no
     /// branch owns a wedge, so dense groups push out evenly in every direction instead of
     /// collecting into piles at two ends. Rectangles then get a final strict non-overlap pass.
+    #[allow(dead_code)]
     fn place_center(&mut self) {
         let n = self.nodes.len();
         if n <= 1 {
@@ -825,8 +946,7 @@ pub(super) fn compute_fan_layout(
     let _ = tree;
     match (preset.direction, preset.style) {
         (CanvasDirection::Right | CanvasDirection::Left, CanvasStyle::Repel) => {
-            b.place_radii(0);
-            b.relax_overlaps();
+            b.place_ordered_repel(CanvasDirection::Right, CanvasStyle::Repel);
             let mut out = b.into_layout();
             if preset.direction == CanvasDirection::Left {
                 for n in &mut out.nodes {
@@ -846,7 +966,7 @@ pub(super) fn compute_fan_layout(
             b.into_layout()
         }
         (CanvasDirection::Center, CanvasStyle::Repel) => {
-            b.place_center();
+            b.place_ordered_repel(CanvasDirection::Center, CanvasStyle::Repel);
             b.into_layout()
         }
         (CanvasDirection::Center, CanvasStyle::Tidy) => {
