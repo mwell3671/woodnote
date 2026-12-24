@@ -354,6 +354,9 @@ impl WinApp {
             if self.group_menu_open {
                 self.draw_group_menu();
             }
+            if self.local_menu_open && self.core.settings.view == ViewMode::Outline {
+                self.draw_local_menu();
+            }
             if self.layout_menu_open {
                 self.draw_layout_menu(w, h);
             }
@@ -388,6 +391,9 @@ impl WinApp {
         if self.group_menu_open {
             self.draw_group_menu();
         }
+        if self.local_menu_open && self.core.settings.view == ViewMode::Outline {
+            self.draw_local_menu();
+        }
         if self.layout_menu_open {
             self.draw_layout_menu(w, h);
         }
@@ -403,6 +409,7 @@ impl WinApp {
         match self.modal {
             Some(Modal::CloseConfirm) => self.draw_close_confirm(w, h),
             Some(Modal::ResetLayout) => self.draw_reset_confirm(w, h),
+            Some(Modal::LocalOverwrite) | Some(Modal::LocalResult) => self.draw_local_dialog(w, h),
             Some(Modal::Settings) => self.draw_settings_overlay(w, h),
             None => {}
         }
@@ -889,9 +896,57 @@ impl WinApp {
         );
 
         let inner_x = panel_x + 16.0;
-        let inner_y = panel_y + 11.0;
+        let inner_y = panel_y + 49.0;
         let inner_w = panel_w - 32.0;
-        let inner_h = panel_h - 22.0;
+        let inner_h = panel_h - 60.0;
+        let btn = (panel_x + panel_w - 154.0, panel_y + 11.0, 136.0, 30.0);
+        self.local_button_rect = btn;
+        let hot = self.local_menu_open || self.hover_action == Some(super::Action::LocalGroupsMenu);
+        g.fill_round_rect(
+            btn.0,
+            btn.1,
+            btn.2,
+            btn.3,
+            9.0,
+            if hot {
+                WARM.accent.argb(24)
+            } else {
+                WARM.panel_alt.argb(190)
+            },
+        );
+        g.stroke_round_rect(
+            btn.0 + 0.5,
+            btn.1 + 0.5,
+            btn.2 - 1.0,
+            btn.3 - 1.0,
+            8.5,
+            WARM.border.argb(200),
+            1.0,
+        );
+        g.draw_text_aligned(
+            btn.0,
+            btn.1,
+            btn.2,
+            btn.3,
+            "本地分类 ▾",
+            12.5,
+            if hot { WARM.accent } else { WARM.ink_soft },
+            250,
+            true,
+            1,
+        );
+        g.draw_text_aligned(
+            panel_x + 26.0,
+            panel_y + 12.0,
+            200.0,
+            30.0,
+            "文件夹",
+            13.0,
+            WARM.ink_soft,
+            220,
+            false,
+            0,
+        );
 
         // Row geometry first (heights vary slightly between folders and apps).
         let mut heights: Vec<f32> = Vec::with_capacity(self.core.rows.len());
@@ -1395,6 +1450,21 @@ impl WinApp {
             } else {
                 (if e.depth <= 1 { 190 } else { 90 }, false)
             };
+            let routed_static = !e.route.is_empty()
+                && dragging.is_none()
+                && jelly_ref.is_none_or(|j| !j.is_active());
+            if routed_static {
+                screen_pts.clear();
+                screen_pts.extend(e.route.iter().map(|&p| to_screen(p)));
+                if screen_pts.len() >= 2 {
+                    if glow {
+                        g.draw_soft_chain(&screen_pts, col.argb(26), width + 3.0);
+                    }
+                    g.draw_soft_chain(&screen_pts, col.argb(alpha), width);
+                    soft_count += 1;
+                    continue;
+                }
+            }
             let use_jelly_curve = jelly_active && (dragging.is_none() || related);
             if use_jelly_curve {
                 if let Some(j) = jelly_ref {
@@ -3220,6 +3290,202 @@ impl WinApp {
             (hit.h - 2.0).max(1.0),
             8.0,
             color,
+        );
+    }
+
+    fn draw_local_menu(&mut self) {
+        self.local_menu_hits.clear();
+        let (ax, ay, aw, ah) = self.local_button_rect;
+        if aw <= 0.0 {
+            return;
+        }
+        let actions = [
+            (super::Action::ExportLocalGroups, "打开本地分类文件夹"),
+            (super::Action::ReadLocalGroups, "读取本地更改"),
+        ];
+        let menu_w = 190.0;
+        let view_w = self.client_w as f32;
+        let menu_x = ax.min((view_w - menu_w - 12.0).max(8.0));
+        let menu_y = ay + ah + 7.0;
+        let pad = 6.0;
+        let row_h = 36.0;
+        let menu_h = pad * 2.0 + row_h * actions.len() as f32;
+        let g = &mut self.gdip;
+        g.round_rect(
+            menu_x + 2.0,
+            menu_y + 8.0,
+            menu_w,
+            menu_h,
+            14.0,
+            Some(WARM.shadow.argb(42)),
+            None,
+        );
+        g.round_rect(
+            menu_x,
+            menu_y,
+            menu_w,
+            menu_h,
+            14.0,
+            Some(WARM.panel.opaque()),
+            Some((WARM.border.argb(235), 1.0)),
+        );
+        for (i, (action, label)) in actions.into_iter().enumerate() {
+            let row = (
+                menu_x + pad,
+                menu_y + pad + i as f32 * row_h,
+                menu_w - pad * 2.0,
+                row_h,
+            );
+            if self.hover_action == Some(action) {
+                g.fill_round_rect(
+                    row.0,
+                    row.1 + 2.0,
+                    row.2,
+                    row.3 - 4.0,
+                    9.0,
+                    WARM.panel_alt.argb(215),
+                );
+            }
+            g.draw_text_aligned(
+                row.0 + 13.0,
+                row.1,
+                row.2 - 26.0,
+                row.3,
+                label,
+                12.6,
+                WARM.ink_soft,
+                246,
+                false,
+                0,
+            );
+            self.local_menu_hits.push(super::HitRegion {
+                x: row.0,
+                y: row.1,
+                w: row.2,
+                h: row.3,
+                action,
+            });
+        }
+    }
+
+    fn draw_local_dialog(&mut self, w: f32, h: f32) {
+        let (card, cancel, confirm) = self.local_modal_layout();
+        let overwrite = self.modal == Some(super::Modal::LocalOverwrite);
+        let g = &mut self.gdip;
+        g.fill_rect(0.0, 0.0, w, h, WARM.root_fill.argb(104));
+        g.round_rect(
+            card.0 + 2.0,
+            card.1 + 10.0,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.shadow.argb(60)),
+            None,
+        );
+        g.round_rect(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            22.0,
+            Some(WARM.panel.opaque()),
+            Some((WARM.border.argb(235), 1.2)),
+        );
+        g.draw_text_aligned(
+            card.0 + 32.0,
+            card.1 + 24.0,
+            card.2 - 64.0,
+            34.0,
+            &self.local_notice_title,
+            21.0,
+            if self.local_notice_error {
+                WARM.danger
+            } else {
+                WARM.ink
+            },
+            255,
+            true,
+            0,
+        );
+        let max_w = card.2 - 64.0;
+        let mut y = card.1 + 74.0;
+        for line in self.local_notice_lines.iter().take(8) {
+            let mut text = line.clone();
+            if g.measure_text(&text, 12.6, false) > max_w {
+                while !text.is_empty() && g.measure_text(&format!("{text}…"), 12.6, false) > max_w
+                {
+                    text.pop();
+                }
+                text.push('…');
+            }
+            g.draw_text_aligned(
+                card.0 + 32.0,
+                y,
+                max_w,
+                24.0,
+                &text,
+                12.6,
+                WARM.ink_soft,
+                242,
+                false,
+                0,
+            );
+            y += 25.0;
+        }
+        if overwrite {
+            g.fill_round_rect(
+                cancel.0,
+                cancel.1,
+                cancel.2,
+                cancel.3,
+                10.0,
+                WARM.panel_alt.opaque(),
+            );
+            g.stroke_round_rect(
+                cancel.0 + 0.5,
+                cancel.1 + 0.5,
+                cancel.2 - 1.0,
+                cancel.3 - 1.0,
+                9.5,
+                WARM.border.argb(220),
+                1.0,
+            );
+            g.draw_text_aligned(
+                cancel.0,
+                cancel.1,
+                cancel.2,
+                cancel.3,
+                "取消",
+                13.0,
+                WARM.ink_soft,
+                255,
+                false,
+                1,
+            );
+        }
+        g.fill_round_rect(
+            confirm.0,
+            confirm.1,
+            confirm.2,
+            confirm.3,
+            10.0,
+            WARM.accent.opaque(),
+        );
+        g.draw_text_aligned(
+            confirm.0,
+            confirm.1,
+            confirm.2,
+            confirm.3,
+            if overwrite {
+                "覆盖并打开"
+            } else {
+                "知道了"
+            },
+            13.0,
+            WARM.on_accent,
+            255,
+            true,
+            1,
         );
     }
 

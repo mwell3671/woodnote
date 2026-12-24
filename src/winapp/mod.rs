@@ -63,6 +63,9 @@ pub enum Action {
     ResetCurrentLayout,
     GroupingMenu,
     SetGrouping(GroupingMode),
+    LocalGroupsMenu,
+    ExportLocalGroups,
+    ReadLocalGroups,
     TitleMinimize,
     TitleMaximize,
     TitleClose,
@@ -73,6 +76,8 @@ pub enum Modal {
     Settings,
     CloseConfirm,
     ResetLayout,
+    LocalOverwrite,
+    LocalResult,
 }
 
 #[derive(Clone, Debug)]
@@ -308,6 +313,12 @@ pub struct WinApp {
     pub layout_button_rect: UiRect,
     pub group_menu_hits: Vec<HitRegion>,
     pub group_button_rect: UiRect,
+    pub local_menu_open: bool,
+    pub local_menu_hits: Vec<HitRegion>,
+    pub local_button_rect: UiRect,
+    pub local_notice_title: String,
+    pub local_notice_lines: Vec<String>,
+    pub local_notice_error: bool,
     pub exit_after_update_choice: bool,
 }
 
@@ -530,6 +541,12 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         layout_button_rect: (0.0, 0.0, 0.0, 0.0),
         group_menu_hits: Vec::new(),
         group_button_rect: (0.0, 0.0, 0.0, 0.0),
+        local_menu_open: false,
+        local_menu_hits: Vec::new(),
+        local_button_rect: (0.0, 0.0, 0.0, 0.0),
+        local_notice_title: String::new(),
+        local_notice_lines: Vec::new(),
+        local_notice_error: false,
         exit_after_update_choice: false,
     });
     let ptr = Box::into_raw(state);
@@ -759,6 +776,18 @@ impl WinApp {
         let y = ((h - ch) * 0.5).max(8.0);
         let cancel = (x + cw - 252.0, y + ch - 62.0, 108.0, 36.0);
         let confirm = (x + cw - 132.0, y + ch - 62.0, 104.0, 36.0);
+        ((x, y, cw, ch), cancel, confirm)
+    }
+
+    pub fn local_modal_layout(&self) -> (UiRect, UiRect, UiRect) {
+        let w = self.client_w as f32;
+        let h = self.client_h as f32;
+        let cw = 580.0f32.min(w - 40.0);
+        let ch = 320.0f32.min(h - 40.0);
+        let x = ((w - cw) * 0.5).max(8.0);
+        let y = ((h - ch) * 0.5).max(8.0);
+        let cancel = (x + cw - 270.0, y + ch - 62.0, 112.0, 36.0);
+        let confirm = (x + cw - 142.0, y + ch - 62.0, 110.0, 36.0);
         ((x, y, cw, ch), cancel, confirm)
     }
 
@@ -1236,6 +1265,56 @@ impl WinApp {
         }
     }
 
+    pub fn trace_drag(&self, event: &str) {
+        let Some(path) = std::env::var_os("WOODNOTE_DRAG_TRACE") else {
+            return;
+        };
+        let Some(j) = self.core.jelly.as_ref() else {
+            return;
+        };
+        let Some(anchor) = j.drag_key.as_deref() else {
+            return;
+        };
+        let mut keys = std::collections::HashSet::from([anchor.to_string()]);
+        loop {
+            let before = keys.len();
+            for edge in &j.edges {
+                if keys.contains(&edge.from) {
+                    keys.insert(edge.to.clone());
+                }
+            }
+            if keys.len() == before {
+                break;
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mut text = format!(
+            "FRAME,{nanos},{event},{:.3},{:.3},{anchor}\n",
+            self.mouse.0, self.mouse.1
+        );
+        let mut entries: Vec<_> = keys
+            .iter()
+            .filter_map(|key| j.nodes.get(key).map(|node| (key, node)))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (key, node) in entries {
+            text.push_str(&format!(
+                "POS,{key},{:.4},{:.4},{:.4},{:.4}\n",
+                node.pos.x, node.pos.y, node.w, node.h
+            ));
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write;
+            let _ = file.write_all(text.as_bytes());
+        }
+    }
+
     /// Advance springs at most once per actual frame. Directly dragged cards already follow the
     /// pointer on every input event; the paint frame advances their tethers and settling springs.
     pub fn pump_motion(&mut self) {
@@ -1260,6 +1339,7 @@ impl WinApp {
         if let Some(j) = self.core.jelly.as_mut() {
             if j.is_active() {
                 j.step(dt);
+                self.trace_drag("tick");
                 changed = true;
             }
         }

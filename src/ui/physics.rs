@@ -47,6 +47,7 @@ pub struct NodeSpring {
 pub struct EdgeSpring {
     pub from: String,
     pub to: String,
+    pub route: Vec<Vec2>,
     pub points: Vec<Vec2>,
     pub vels: Vec<Vec2>,
     /// Only edges whose endpoints or particles are still moving need integration and the
@@ -66,6 +67,8 @@ pub struct Jelly {
     /// Parent → child links inside a dragged folder, with their rest offset at drag start.
     drag_links: Vec<(String, String, Vec2)>,
     drag_target: Vec2,
+    drag_axis: Option<Vec2>,
+    drag_segment_origins: HashMap<String, Vec2>,
     active: bool,
 }
 
@@ -178,6 +181,8 @@ impl Jelly {
             drag_origins: HashMap::new(),
             drag_links: Vec::new(),
             drag_target: Vec2::default(),
+            drag_axis: None,
+            drag_segment_origins: HashMap::new(),
             active: false,
         };
         j.sync_layout(layout, false);
@@ -278,6 +283,11 @@ impl Jelly {
         for e in &layout.edges {
             let key = format!("{}\u{1f}{}", e.from, e.to);
             if let Some(old) = old_edges.remove(&key) {
+                let mut old = old;
+                if old.route != e.route {
+                    old.route = e.route.clone();
+                    old.active = true;
+                }
                 self.edges.push(old);
             } else {
                 changed = true;
@@ -294,6 +304,7 @@ impl Jelly {
                 self.edges.push(EdgeSpring {
                     from: e.from.clone(),
                     to: e.to.clone(),
+                    route: e.route.clone(),
                     points,
                     vels: vec![Vec2::default(); EDGE_PARTICLES],
                     active: keep_motion,
@@ -392,6 +403,9 @@ impl Jelly {
             self.nodes.get(child).map_or(usize::MAX, |node| node.depth)
         });
         self.drag_links = links;
+        self.drag_axis = None;
+        self.drag_segment_origins = self.drag_origins.clone();
+        self.drag_target = self.drag_origins.get(anchor).copied().unwrap_or_default();
         self.move_drag_group(pointer_world, grab_offset);
     }
 
@@ -399,10 +413,28 @@ impl Jelly {
         let Some(anchor) = self.drag_key.clone() else {
             return;
         };
-        self.drag_target = Vec2::new(
+        let next = Vec2::new(
             pointer_world.x - grab_offset.x,
             pointer_world.y - grab_offset.y,
         );
+        let dx = next.x - self.drag_target.x;
+        let dy = next.y - self.drag_target.y;
+        let len = dx.hypot(dy);
+        if len > 0.0001 {
+            let dir = Vec2::new(dx / len, dy / len);
+            let reverse = self
+                .drag_axis
+                .is_some_and(|axis| axis.x * dir.x + axis.y * dir.y < -0.1);
+            if self.drag_axis.is_none() || reverse {
+                self.drag_axis = Some(dir);
+                self.drag_segment_origins = self
+                    .drag_group
+                    .iter()
+                    .filter_map(|key| self.nodes.get(key).map(|n| (key.clone(), n.pos)))
+                    .collect();
+            }
+        }
+        self.drag_target = next;
         if let Some(node) = self.nodes.get_mut(&anchor) {
             node.pos = self.drag_target;
             node.vel = Vec2::default();
@@ -426,6 +458,8 @@ impl Jelly {
         self.drag_group.clear();
         self.drag_origins.clear();
         self.drag_links.clear();
+        self.drag_axis = None;
+        self.drag_segment_origins.clear();
         self.active = true;
     }
 
@@ -458,6 +492,10 @@ impl Jelly {
             return;
         };
         if a.spawn_delay > 0.0 || b.spawn_delay > 0.0 {
+            return;
+        }
+        if !e.route.is_empty() && self.drag_key.is_none() && !self.active {
+            out.extend(e.route.iter().copied());
             return;
         }
         let (from, to) =
@@ -542,13 +580,7 @@ impl Jelly {
         let substeps = (dt / MAX_STEP).ceil().max(1.0) as usize;
         let h = dt / substeps as f32;
         let drag_c = 2.0 * NODE_K.sqrt();
-        let drag_axis = self.drag_key.as_deref().and_then(|anchor| {
-            let origin = self.drag_origins.get(anchor)?;
-            let dx = self.drag_target.x - origin.x;
-            let dy = self.drag_target.y - origin.y;
-            let len = dx.hypot(dy);
-            (len > 0.0001).then(|| Vec2::new(dx / len, dy / len))
-        });
+        let drag_axis = self.drag_axis;
         for _ in 0..substeps {
             // Dragged descendants are critically damped followers of their parent's current
             // position plus the captured rest offset. Each depth is integrated in order and
@@ -561,13 +593,13 @@ impl Jelly {
                 let target = Vec2::new(parent_pos.x + offset.x, parent_pos.y + offset.y);
                 let parent_progress = drag_axis.map(|axis| {
                     let origin = self
-                        .drag_origins
+                        .drag_segment_origins
                         .get(parent_key)
                         .copied()
                         .unwrap_or(parent_pos);
                     (parent_pos.x - origin.x) * axis.x + (parent_pos.y - origin.y) * axis.y
                 });
-                let child_origin = self.drag_origins.get(child_key).copied();
+                let child_origin = self.drag_segment_origins.get(child_key).copied();
                 if let Some(n) = self.nodes.get_mut(child_key) {
                     if n.spawn_delay > 0.0 {
                         continue;
@@ -1629,5 +1661,130 @@ mod tests {
             }
         }
         assert!((cam.zoom - 1.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn folder_drag_reversal_and_zero_crossing_start_new_ordered_phase_without_snapback() {
+        let (layout, nested_id) = nested_folder_layout();
+        let keys = vec!["cat02".into(), nested_id.clone(), "deep".into()];
+        let grab = Vec2::new(50.0, 25.0);
+        for reverse in [Vec2::new(-1.0, 0.0), Vec2::new(-1.0, -1.0)] {
+            let mut j = Jelly::new(&layout);
+            let rest = keys
+                .iter()
+                .map(|k| (k.clone(), j.node_pos(k).unwrap()))
+                .collect::<Vec<_>>();
+            let start = Vec2::new(rest[0].1.x + grab.x, rest[0].1.y + grab.y);
+            j.begin_drag_group(&keys, start, grab);
+            let forward = Vec2::new(1.0, if reverse.y == 0.0 { 0.0 } else { 1.0 });
+            for i in 1..=36 {
+                let d = 180.0 * i as f32 / 36.0;
+                j.update_drag(
+                    Vec2::new(start.x + forward.x * d, start.y + forward.y * d),
+                    grab,
+                );
+                j.step(1.0 / 60.0);
+                assert_folder_drag_order(&j, &rest, forward, "outward");
+            }
+            // Reverse from the stretched pose. Progress is measured from this turning pose.
+            let turn = keys
+                .iter()
+                .map(|k| (k.clone(), j.node_pos(k).unwrap()))
+                .collect::<Vec<_>>();
+            let len = reverse.x.hypot(reverse.y);
+            let dir = Vec2::new(reverse.x / len, reverse.y / len);
+            for i in 1..=48 {
+                let d = 210.0 * i as f32 / 48.0;
+                j.update_drag(
+                    Vec2::new(
+                        start.x + forward.x * 180.0 + dir.x * d,
+                        start.y + forward.y * 180.0 + dir.y * d,
+                    ),
+                    grab,
+                );
+                j.step(1.0 / 60.0);
+                assert_folder_drag_order(&j, &turn, dir, &format!("reverse {reverse:?} frame {i}"));
+            }
+        }
+    }
+
+    #[test]
+    fn folder_drag_jitter_and_coalesced_variable_dt_stay_bounded() {
+        let (layout, nested_id) = nested_folder_layout();
+        let keys = vec!["cat02".into(), nested_id.clone(), "deep".into()];
+        let grab = Vec2::new(50.0, 25.0);
+        let diag = Vec2::new(
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        );
+        for (dt, update_every) in [
+            (1.0 / 30.0, 1usize),
+            (1.0 / 60.0, 1),
+            (1.0 / 120.0, 2),
+            (0.05, 3),
+        ] {
+            let mut j = Jelly::new(&layout);
+            let start = Vec2::new(
+                j.node_pos("cat02").unwrap().x + grab.x,
+                j.node_pos("cat02").unwrap().y + grab.y,
+            );
+            j.begin_drag_group(&keys, start, grab);
+            let mut previous: Vec<Vec2> = keys.iter().map(|k| j.node_pos(k).unwrap()).collect();
+            let mut max_step = 0.0f32;
+            for tick in 1..=90 {
+                let d = 180.0 * tick.min(60) as f32 / 60.0;
+                let wobble = if tick > 40 {
+                    ((tick % 4) as f32 - 1.5) * 4.0
+                } else {
+                    0.0
+                };
+                if tick % update_every == 0 {
+                    j.update_drag(
+                        Vec2::new(start.x + diag.x * d + wobble, start.y + diag.y * d - wobble),
+                        grab,
+                    );
+                }
+                j.step(dt);
+                for (i, key) in keys.iter().enumerate() {
+                    let now = j.node_pos(key).unwrap();
+                    max_step = max_step.max((now.x - previous[i].x).hypot(now.y - previous[i].y));
+                    previous[i] = now;
+                }
+            }
+            assert!(
+                max_step < 90.0,
+                "dt={dt}, update={update_every}: discontinuous drag step {max_step}"
+            );
+            // Reverse back through the stretch origin with the same irregular frame clock.
+            for tick in 1..=180 {
+                let d = 180.0 - 380.0 * tick as f32 / 180.0;
+                let wobble = if tick > 100 {
+                    ((tick % 3) as f32 - 1.0) * 3.0
+                } else {
+                    0.0
+                };
+                if tick % update_every == 0 {
+                    j.update_drag(
+                        Vec2::new(start.x + diag.x * d + wobble, start.y + diag.y * d - wobble),
+                        grab,
+                    );
+                }
+                j.step(dt);
+                for (i, key) in keys.iter().enumerate() {
+                    let now = j.node_pos(key).unwrap();
+                    max_step = max_step.max((now.x - previous[i].x).hypot(now.y - previous[i].y));
+                    previous[i] = now;
+                }
+            }
+            assert!(max_step < 100.0, "dt={dt}: reversal snapback {max_step}");
+            j.end_drag();
+            for _ in 0..400 {
+                j.step(dt);
+                if !j.is_active() {
+                    break;
+                }
+            }
+            assert!(!j.is_active(), "dt={dt}: did not settle");
+        }
     }
 }

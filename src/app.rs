@@ -48,6 +48,12 @@ impl DataPaths {
     }
 }
 
+pub struct LocalReadOutcome {
+    pub report: crate::local_groups::ReadReport,
+    pub applied: crate::local_groups::ApplyReport,
+    pub baseline_warning: Option<String>,
+}
+
 pub struct App {
     pub paths: DataPaths,
     pub catalog: Catalog,
@@ -306,26 +312,50 @@ impl App {
         self.layout_revision = self.layout_revision.wrapping_add(1);
     }
 
-    pub fn export_local_groups(&self) -> Result<crate::local_groups::ExportReport, String> {
-        crate::local_groups::export(&self.paths.dir, &self.catalog, &self.folders)
+    pub fn local_groups_changes(&self) -> Result<crate::local_groups::ExternalChanges, String> {
+        crate::local_groups::external_changes(&self.paths.dir)
     }
 
-    pub fn read_local_groups(
-        &mut self,
-    ) -> Result<
-        (
-            crate::local_groups::ReadReport,
-            crate::local_groups::ApplyReport,
-        ),
-        String,
-    > {
-        let report = crate::local_groups::read(&self.paths.dir, &self.catalog, &self.folders)?;
-        let applied = crate::local_groups::apply(&mut self.catalog, &self.folders, &report);
-        if applied.moved > 0 || applied.added > 0 {
-            self.rebuild(true);
-            self.save_catalog()?;
+    pub fn local_groups_dir(&self) -> PathBuf {
+        crate::local_groups::local_groups_root(&self.paths.dir)
+    }
+
+    pub fn export_local_groups(&mut self) -> Result<crate::local_groups::ExportReport, String> {
+        let mut report =
+            crate::local_groups::export(&self.paths.dir, &self.catalog, &self.folders)?;
+        if report.failures.is_empty() {
+            if let Err(reason) = crate::local_groups::save_baseline(&self.paths.dir) {
+                report.failures.push(crate::local_groups::FileFailure {
+                    path: self.paths.dir.join(".woodnote-local-groups-baseline.tsv"),
+                    reason,
+                });
+            }
         }
-        Ok((report, applied))
+        Ok(report)
+    }
+
+    pub fn read_local_groups(&mut self) -> Result<LocalReadOutcome, String> {
+        let report = crate::local_groups::read(&self.paths.dir, &self.catalog, &self.folders)?;
+        if !report.complete {
+            return Ok(LocalReadOutcome {
+                report,
+                applied: crate::local_groups::ApplyReport::default(),
+                baseline_warning: None,
+            });
+        }
+        let mut candidate = self.catalog.clone();
+        let applied = crate::local_groups::apply(&mut candidate, &self.folders, &report);
+        if applied.moved > 0 || applied.added > 0 {
+            candidate.save(&self.paths.catalog)?;
+            self.catalog = candidate;
+            self.rebuild(true);
+        }
+        let baseline_warning = crate::local_groups::save_baseline(&self.paths.dir).err();
+        Ok(LocalReadOutcome {
+            report,
+            applied,
+            baseline_warning,
+        })
     }
 
     pub fn save_catalog(&self) -> Result<(), String> {

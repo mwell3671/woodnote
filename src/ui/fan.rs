@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Right-facing radial waterfall layout.
 //!
 //! The root stays on the left. Its visible children are spread over a wide fan on the right,
@@ -38,6 +39,8 @@ pub(super) const SIDE_STAIR_STEP: f32 = 180.0;
 const SIDE_STAIR_LEVELS: u8 = 6;
 const SIDE_STAIR_OFFSET: u8 = 6;
 
+use super::physics::Vec2;
+
 #[derive(Clone, Debug)]
 struct RadialNode {
     key: String,
@@ -70,6 +73,7 @@ struct FanBuilder<'a> {
     collapsed: &'a std::collections::HashSet<String>,
     sizes: &'a NodeSizes,
     nodes: Vec<RadialNode>,
+    routes: Vec<Vec<Vec2>>,
 }
 
 fn rects_collide(a: &RadialNode, b: &RadialNode, gap: f32) -> bool {
@@ -580,6 +584,185 @@ impl FanBuilder<'_> {
         true
     }
 
+    fn place_routed_center(&mut self) {
+        let order: Vec<(usize, f32, f32, usize, Vec<usize>)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, n.w, n.h, n.parent.unwrap_or(0), n.children.clone()))
+            .collect();
+        let mut bins: [Vec<usize>; 4] = Default::default();
+        let mut loads = [0usize; 4];
+        let mut ranked = self.nodes[0].children.clone();
+        ranked.sort_by_key(|&k| {
+            let end = self.nodes[k].subtree_end.max(k + 1).min(self.nodes.len());
+            (usize::MAX - (end - k), k)
+        });
+        for k in ranked {
+            let mut best = 0;
+            for b in 1..4 {
+                if loads[b] < loads[best] {
+                    best = b;
+                }
+            }
+            loads[best] += self.nodes[k].subtree_end.max(k + 1).saturating_sub(k);
+            bins[best].push(k);
+        }
+        for bin in &mut bins {
+            bin.sort_by_key(|k| {
+                self.nodes[0]
+                    .children
+                    .iter()
+                    .position(|x| x == k)
+                    .unwrap_or(0)
+            });
+        }
+        self.routes = vec![Vec::new(); self.nodes.len()];
+        let signs = [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)];
+        for (bin, (sx, sy)) in bins.iter().zip(signs) {
+            let Some(block) = super::repel::pack_group(&order, bin, ROOT_W, ROOT_H) else {
+                continue;
+            };
+            for &(idx, x, y) in block.places.iter().skip(1) {
+                let n = &mut self.nodes[idx];
+                n.x = if sx > 0.0 { x } else { ROOT_W - x - n.w };
+                n.y = if sy > 0.0 { y } else { ROOT_H - y - n.h };
+                n.radius = 0.0;
+                n.angle = 0.0;
+            }
+            for (idx, pts) in block.routes.into_iter().skip(1) {
+                let mapped: Vec<Vec2> = pts
+                    .into_iter()
+                    .map(|p| {
+                        Vec2::new(
+                            if sx > 0.0 { p.x } else { ROOT_W - p.x },
+                            if sy > 0.0 { p.y } else { ROOT_H - p.y },
+                        )
+                    })
+                    .collect();
+                self.routes[idx] = mapped;
+            }
+        }
+        for i in 0..self.nodes.len() {
+            let p = self.nodes[i].parent.unwrap_or(0);
+            self.nodes[i].ray_origin = (
+                self.nodes[p].x + self.nodes[p].w * 0.5,
+                self.nodes[p].y + self.nodes[p].h * 0.5,
+            );
+        }
+    }
+
+    fn place_routed_blocks(&mut self) {
+        let order: Vec<(usize, f32, f32, usize, Vec<usize>)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, n.w, n.h, n.parent.unwrap_or(0), n.children.clone()))
+            .collect();
+        let block = super::repel::pack(&order);
+        self.routes = vec![Vec::new(); self.nodes.len()];
+        for (idx, x, y) in &block.places {
+            if let Some(n) = self.nodes.get_mut(*idx) {
+                n.x = *x;
+                n.y = *y;
+                n.radius = 0.0;
+                n.angle = 0.0;
+            }
+        }
+        for (idx, pts) in &block.routes {
+            if let Some(slot) = self.routes.get_mut(*idx) {
+                *slot = pts.clone();
+            }
+        }
+        for i in 0..self.nodes.len() {
+            let p = self.nodes[i].parent.unwrap_or(0);
+            self.nodes[i].ray_origin = (
+                self.nodes[p].x + self.nodes[p].w * 0.5,
+                self.nodes[p].y + self.nodes[p].h * 0.5,
+            );
+        }
+        self.nodes[0].ray_origin = (ROOT_W * 0.5, ROOT_H * 0.5);
+    }
+
+    /// Ordered layered blocks. Each subtree gets one vertical band; children are stacked in
+    /// sibling order in the next column and the parent is centred on them. Bands never overlap,
+    /// edges only join adjacent columns, and no card or edge enters another subtree's band.
+    fn place_ordered_blocks(&mut self, direction: CanvasDirection) {
+        fn place(builder: &mut FanBuilder<'_>, index: usize, x: f32, top: f32) -> f32 {
+            const V_GAP: f32 = 10.0;
+            let w = builder.nodes[index].w;
+            let h = builder.nodes[index].h;
+            let kids = builder.nodes[index].children.clone();
+            builder.nodes[index].x = x;
+            if kids.is_empty() {
+                builder.nodes[index].y = top;
+                return h;
+            }
+            let child_x = x + w + GAP_X;
+            let mut y = top;
+            let mut total = 0.0f32;
+            for &kid in &kids {
+                let band = place(builder, kid, child_x, y);
+                y += band + V_GAP;
+                total += band + V_GAP;
+            }
+            total -= V_GAP;
+            let band = h.max(total);
+            builder.nodes[index].y = top + (band - h) * 0.5;
+            // Straight edges must leave the parent's right side and enter each child's left
+            // side. If a fan is too steep it would clip a sibling card in the child column,
+            // so push that whole child block outward until its edge is horizontal-dominant.
+            let parent_cx = x + w * 0.5;
+            let parent_cy = builder.nodes[index].y + h * 0.5;
+            // Near-axis children sit farther right; children toward the top/bottom of the
+            // band sit closer to the parent. A straight parent→child ray can therefore never
+            // meet another child card first: anything between their y values starts farther
+            // right than the destination. This keeps the fan compact without clipping cards.
+            let mut max_dy = 0.0f32;
+            for &kid in &kids {
+                let ch = builder.nodes[kid].h;
+                let dy = builder.nodes[kid].y + ch * 0.5 - parent_cy;
+                max_dy = max_dy.max(dy.abs());
+            }
+            const STAGGER: f32 = 2.6;
+            for &kid in &kids {
+                let ch = builder.nodes[kid].h;
+                let dy = (builder.nodes[kid].y + ch * 0.5 - parent_cy).abs();
+                let shift = (max_dy - dy) * STAGGER;
+                if shift > 0.0 {
+                    let end = builder.nodes[kid].subtree_end.max(kid + 1);
+                    let end = end.min(builder.nodes.len());
+                    for node in &mut builder.nodes[kid..end] {
+                        node.x += shift;
+                    }
+                }
+            }
+            let _ = parent_cx;
+            band
+        }
+        let root_band = place(self, 0, 0.0, 0.0);
+        let root_y = (root_band - self.nodes[0].h) * 0.5;
+        if root_y != 0.0 {
+            for node in &mut self.nodes {
+                node.y -= root_y;
+            }
+        }
+        for i in 0..self.nodes.len() {
+            self.nodes[i].radius = 0.0;
+            self.nodes[i].angle = 0.0;
+        }
+        for i in 0..self.nodes.len() {
+            let Some(parent) = self.nodes[i].parent else {
+                continue;
+            };
+            let px = self.nodes[parent].x + self.nodes[parent].w * 0.5;
+            let py = self.nodes[parent].y + self.nodes[parent].h * 0.5;
+            self.nodes[i].ray_origin = (px, py);
+        }
+        self.nodes[0].ray_origin = (ROOT_W * 0.5, ROOT_H * 0.5);
+        let _ = direction;
+    }
+
     /// Crossing-free radial repel. Every subtree owns one contiguous angular corridor and
     /// keeps sibling order; descendants only move farther out in their own corridor. Side
     /// variants retain the stepped top-level radii but no longer let descendants wander into
@@ -912,12 +1095,13 @@ impl FanBuilder<'_> {
                 expanded: n.expanded,
             });
         }
-        for n in self.nodes.iter().skip(1) {
+        for (i, n) in self.nodes.iter().enumerate().skip(1) {
             out.edges.push(LayoutEdge {
                 from: self.nodes[n.parent.unwrap_or(0)].key.clone(),
                 to: n.key.clone(),
                 color_idx: n.color_idx,
                 depth: n.depth,
+                route: self.routes.get(i).cloned().unwrap_or_default(),
             });
         }
         out
@@ -939,6 +1123,7 @@ pub(super) fn compute_fan_layout(
         collapsed,
         sizes,
         nodes: Vec::new(),
+        routes: Vec::new(),
     };
     b.add_root();
     let kids = b.collect_children(ROOT, 0);
@@ -947,11 +1132,17 @@ pub(super) fn compute_fan_layout(
     let _ = tree;
     match (preset.direction, preset.style) {
         (CanvasDirection::Right | CanvasDirection::Left, CanvasStyle::Repel) => {
-            b.place_ordered_repel(CanvasDirection::Right, CanvasStyle::Repel);
+            b.place_routed_blocks();
             let mut out = b.into_layout();
             if preset.direction == CanvasDirection::Left {
                 for n in &mut out.nodes {
                     n.x = ROOT_W - n.x - n.w;
+                }
+                for edge in &mut out.edges {
+                    for p in &mut edge.route {
+                        p.x = ROOT_W - p.x;
+                    }
+                    edge.route.reverse();
                 }
                 out.min_x = f32::INFINITY;
                 out.max_x = f32::NEG_INFINITY;
@@ -967,7 +1158,7 @@ pub(super) fn compute_fan_layout(
             b.into_layout()
         }
         (CanvasDirection::Center, CanvasStyle::Repel) => {
-            b.place_ordered_repel(CanvasDirection::Center, CanvasStyle::Repel);
+            b.place_routed_center();
             b.into_layout()
         }
         (CanvasDirection::Center, CanvasStyle::Tidy) => {

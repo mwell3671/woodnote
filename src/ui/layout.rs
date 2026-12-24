@@ -71,6 +71,8 @@ pub struct LayoutEdge {
     pub to: String,
     pub color_idx: usize,
     pub depth: usize,
+    /// Optional explicit routed polyline between the card boundary anchors. Empty means direct.
+    pub route: Vec<crate::ui::physics::Vec2>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -257,6 +259,10 @@ pub fn manual_layout_nodes_with_options(
         out.include(m);
     }
     out.edges = auto.edges;
+    // Manual coordinates invalidate automatic routing; fall back to direct elastic chords.
+    for edge in &mut out.edges {
+        edge.route.clear();
+    }
     out
 }
 
@@ -304,6 +310,22 @@ mod tests {
 
     fn edge_samples(layout: &Layout, edge: &LayoutEdge) -> Vec<(f32, f32)> {
         use crate::ui::physics::{edge_controls, rect_edge_anchors};
+        if !edge.route.is_empty() {
+            let mut out = Vec::new();
+            for pair in edge.route.windows(2) {
+                for t in 0..8 {
+                    let f = t as f32 / 8.0;
+                    out.push((
+                        pair[0].x + (pair[1].x - pair[0].x) * f,
+                        pair[0].y + (pair[1].y - pair[0].y) * f,
+                    ));
+                }
+            }
+            if let Some(last) = edge.route.last() {
+                out.push((last.x, last.y));
+            }
+            return out;
+        }
         let a = layout.node(&edge.from).unwrap();
         let b = layout.node(&edge.to).unwrap();
         let (p0, p3) = rect_edge_anchors((a.x, a.y, a.w, a.h), (b.x, b.y, b.w, b.h));
@@ -405,8 +427,7 @@ mod tests {
             assert!(ch.parent.as_deref() == Some(e.from.as_str()));
         }
         assert_eq!(l.edges.len(), l.nodes.len() - 1);
-        // The fan spreads above and below the root's horizontal ray, with different x/radius
-        // per branch instead of one vertical column.
+        // Routed blocks tile every top-level branch below/right of the root in a compact grid.
         let root_center = (root.x + root.w * 0.5, root.y + root.h * 0.5);
         let tops: Vec<&LayoutNode> = l
             .nodes
@@ -414,34 +435,25 @@ mod tests {
             .filter(|n| n.parent.as_deref() == Some(""))
             .collect();
         assert!(tops.len() >= 9);
-        let min_x = tops.iter().map(|n| n.x).fold(f32::INFINITY, f32::min);
-        let max_x = tops.iter().map(|n| n.x).fold(f32::NEG_INFINITY, f32::max);
-        assert!(
-            max_x - min_x > 80.0,
-            "top-level branches must not share one x column"
-        );
-        assert!(tops.iter().any(|n| n.y + n.h * 0.5 < root_center.1 - 80.0));
-        assert!(tops.iter().any(|n| n.y + n.h * 0.5 > root_center.1 + 80.0));
-        let radius = |n: &LayoutNode| {
-            let dx = n.x + n.w * 0.5 - root_center.0;
-            let dy = n.y + n.h * 0.5 - root_center.1;
-            (dx * dx + dy * dy).sqrt()
-        };
-        let r_min = tops.iter().map(|n| radius(n)).fold(f32::INFINITY, f32::min);
-        let r_max = tops
+        assert!(tops.iter().all(|n| n.x > root_center.0));
+        let min_y = tops
             .iter()
-            .map(|n| radius(n))
+            .map(|n| n.center().1)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = tops
+            .iter()
+            .map(|n| n.center().1)
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(
-            r_max - r_min > 10.0,
-            "branch lengths should vary, got {r_min}..{r_max}"
+            max_y - min_y > 80.0,
+            "top-level branches should tile in rows"
         );
         for e in &l.edges {
             let p = l.node(&e.from).unwrap();
             let c = l.node(&e.to).unwrap();
             assert!(
-                radius(c) > radius(p) + 1.0,
-                "{} should grow outward from {}",
+                c.x > p.x + 1.0,
+                "{} should grow rightward from {}",
                 c.key,
                 p.key
             );
@@ -765,6 +777,28 @@ mod tests {
         let width = layout.max_x - layout.min_x;
         let height = layout.max_y - layout.min_y;
         let fit = (1240.0 / width).min(760.0 / height);
+        let occupied: f32 = layout.nodes.iter().map(|n| n.w * n.h).sum();
+        let mut gaps = Vec::new();
+        for (i, a) in layout.nodes.iter().enumerate().skip(1) {
+            let mut nearest = f32::INFINITY;
+            for (j, b) in layout.nodes.iter().enumerate().skip(1) {
+                if i == j {
+                    continue;
+                }
+                let dx = (a.x - (b.x + b.w)).max(b.x - (a.x + a.w)).max(0.0);
+                let dy = (a.y - (b.y + b.h)).max(b.y - (a.y + a.h)).max(0.0);
+                nearest = nearest.min((dx * dx + dy * dy).sqrt());
+            }
+            gaps.push(nearest);
+        }
+        gaps.sort_by(|a, b| a.total_cmp(b));
+        let p95 = gaps[((gaps.len() as f32 * 0.95).ceil() as usize).saturating_sub(1)];
+        if std::env::var_os("WOODNOTE_LAYOUT_METRICS").is_some() {
+            eprintln!(
+                "REPEL217 bounds={width:.2}x{height:.2} fit={fit:.5} occupancy={:.4} p95gap={p95:.2}",
+                occupied / (width * height)
+            );
+        }
         let mut through = 0usize;
         for edge in &layout.edges {
             let pts = edge_samples(&layout, edge);
@@ -780,10 +814,63 @@ mod tests {
                 }
             }
         }
-        assert!(width < 58_000.0, "217-card width regressed: {width}");
-        assert!(height < 50_000.0, "217-card height regressed: {height}");
-        assert!(fit > 0.015, "217-card fit regressed: {fit}");
+        assert!(fit >= 0.33, "217-card fit below dense gate: {fit}");
+        assert!(
+            occupied / (width * height) >= 0.20,
+            "217-card occupancy below dense gate"
+        );
+        assert!(p95 <= 64.0, "217-card spacing p95 too large: {p95}");
         assert_eq!(through, 0, "edges must not pass through non-endpoint cards");
+        assert_repel_planar(&layout, "217 right routed");
+        for direction in [D::Left, D::Center] {
+            let preset = CanvasPreset::new(direction, S::Repel);
+            let other = compute_layout_with_options(
+                &c,
+                &tree,
+                &v,
+                &HashSet::new(),
+                preset,
+                &NodeSizes::default(),
+            );
+            let ow = other.max_x - other.min_x;
+            let oh = other.max_y - other.min_y;
+            let ofit = (1240.0 / ow).min(760.0 / oh);
+            let oocc: f32 = other.nodes.iter().map(|n| n.w * n.h).sum();
+            let mut ogaps = Vec::new();
+            for (i, a) in other.nodes.iter().enumerate().skip(1) {
+                let mut nearest = f32::INFINITY;
+                for (j, b) in other.nodes.iter().enumerate().skip(1) {
+                    if i == j {
+                        continue;
+                    }
+                    let dx = (a.x - (b.x + b.w)).max(b.x - (a.x + a.w)).max(0.0);
+                    let dy = (a.y - (b.y + b.h)).max(b.y - (a.y + a.h)).max(0.0);
+                    nearest = nearest.min((dx * dx + dy * dy).sqrt());
+                }
+                ogaps.push(nearest);
+            }
+            ogaps.sort_by(|a, b| a.total_cmp(b));
+            let op95 = ogaps[((ogaps.len() as f32 * 0.95).ceil() as usize).saturating_sub(1)];
+            if std::env::var_os("WOODNOTE_LAYOUT_METRICS").is_some() {
+                eprintln!("REPEL217 {} bounds={ow:.2}x{oh:.2} fit={ofit:.5} occupancy={:.4} p95gap={op95:.2}", preset.name(), oocc / (ow * oh));
+            }
+            assert!(
+                ofit >= 0.33,
+                "{} fit below dense gate: {ofit}",
+                preset.name()
+            );
+            assert!(
+                oocc / (ow * oh) >= 0.20,
+                "{} occupancy below gate",
+                preset.name()
+            );
+            assert!(
+                op95 <= 64.0,
+                "{} spacing p95 too large: {op95}",
+                preset.name()
+            );
+            assert_repel_planar(&other, &format!("217 {} routed", preset.name()));
+        }
     }
 
     #[test]
@@ -1096,45 +1183,18 @@ mod tests {
         );
         let root = right.node("").unwrap();
         let rc = root.center();
-        let polar = |n: &LayoutNode| -> (f32, f32) {
-            let (cx, cy) = n.center();
-            let x = (cx - rc.0) * 0.5;
-            let y = cy - rc.1;
-            (y.atan2(x), x.hypot(y))
-        };
         let mut tops: Vec<_> = right
             .nodes
             .iter()
             .filter(|n| n.parent.as_deref() == Some(""))
             .collect();
-        tops.sort_by(|a, b| polar(a).0.total_cmp(&polar(b).0));
-        let levels: Vec<i32> = tops
-            .iter()
-            .map(|n| {
-                ((polar(n).1 - crate::ui::fan::TOP_BASE_RADIUS) / crate::ui::fan::SIDE_STAIR_STEP)
-                    .round() as i32
-            })
-            .collect();
+        tops.sort_by(|a, b| b.center().1.total_cmp(&a.center().1));
         assert!(tops.len() >= 5);
-        assert!(levels.iter().copied().collect::<HashSet<_>>().len() >= 3);
-        for pair in levels.windows(2) {
-            assert!((pair[0] - pair[1]).abs() <= 2);
-        }
-        assert_eq!(levels, levels.iter().rev().copied().collect::<Vec<_>>());
-        for i in 0..tops.len() {
-            for j in i + 1..tops.len() {
-                assert!(!overlaps(tops[i], tops[j]));
+        assert!(tops.iter().all(|n| n.center().0 > rc.0));
+        for i in 0..right.nodes.len() {
+            for j in i + 1..right.nodes.len() {
+                assert!(!overlaps(&right.nodes[i], &right.nodes[j]));
             }
-        }
-        let mean_y = tops.iter().map(|n| n.center().1).sum::<f32>() / tops.len() as f32;
-        assert!(
-            (mean_y - rc.1).abs() < 0.01,
-            "stair pattern must stay vertically balanced"
-        );
-        let angles: Vec<f32> = tops.iter().map(|n| polar(n).0).collect();
-        let first_gap = angles[1] - angles[0];
-        for pair in angles.windows(2) {
-            assert!((pair[1] - pair[0] - first_gap).abs() < 0.001);
         }
         let left = compute_layout_with_options(
             &c,

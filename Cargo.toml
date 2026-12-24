@@ -1,6 +1,6 @@
 [package]
 name = "woodnote"
-version = "0.4.0-preview.4"
+version = "0.5.0-preview.1"
 edition = "2021"
 license = "MIT"
 description = "Woodnote — a small native Windows app for collecting and arranging your software as a living tree"

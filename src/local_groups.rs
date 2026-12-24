@@ -21,6 +21,7 @@ use crate::scan::steam;
 
 pub const LOCAL_GROUPS_DIR: &str = "本地分类";
 const MANIFEST_NAME: &str = ".woodnote-local-manifest.txt";
+const BASELINE_NAME: &str = ".woodnote-local-groups-baseline.tsv";
 const MAX_COMPONENT_UNITS: usize = 180;
 
 pub fn local_groups_root(data_dir: &Path) -> PathBuf {
@@ -1195,6 +1196,116 @@ pub fn apply(catalog: &mut Catalog, folders: &FolderTree, report: &ReadReport) -
         result.added += 1;
     }
     result
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalChanges {
+    pub added: usize,
+    pub modified: usize,
+    pub removed: usize,
+}
+
+impl ExternalChanges {
+    pub fn total(&self) -> usize {
+        self.added + self.modified + self.removed
+    }
+}
+
+type Snapshot = BTreeMap<String, String>;
+
+fn baseline_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(BASELINE_NAME)
+}
+
+fn shortcut_snapshot(root: &Path) -> Result<Snapshot, String> {
+    fn walk(dir: &Path, rel: &Path, out: &mut Snapshot) -> Result<(), String> {
+        let entries = fs::read_dir(dir)
+            .map_err(|e| format!("无法读取本地分类目录 {}：{e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("无法读取 {} 的目录项：{e}", dir.display()))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("无法检查 {}：{e}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let child_rel = rel.join(&name);
+            if meta.is_dir() {
+                walk(&path, &child_rel, out)?;
+            } else if meta.is_file()
+                && path
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("lnk"))
+            {
+                let bytes = fs::read(&path)
+                    .map_err(|e| format!("无法读取快捷方式 {}：{e}", path.display()))?;
+                out.insert(
+                    child_rel.to_string_lossy().replace('/', "\\"),
+                    hex::encode(Sha256::digest(&bytes)),
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    if root.is_dir() {
+        walk(root, Path::new(""), &mut out)?;
+    }
+    Ok(out)
+}
+
+fn load_baseline(data_dir: &Path) -> Result<Option<Snapshot>, String> {
+    let path = baseline_path(data_dir);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("读取同步基线 {} 失败：{e}", path.display())),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| "同步基线不是有效 UTF-8".to_string())?;
+    let mut out = Snapshot::new();
+    for row in crate::tsv::parse_tsv(&text)? {
+        if row.len() != 3 || row[0] != "v1" {
+            return Err("同步基线格式不正确".into());
+        }
+        out.insert(row[1].clone(), row[2].clone());
+    }
+    Ok(Some(out))
+}
+
+pub fn save_baseline(data_dir: &Path) -> Result<(), String> {
+    let snapshot = shortcut_snapshot(&local_groups_root(data_dir))?;
+    let mut text = String::new();
+    for (rel, hash) in snapshot {
+        text.push_str(&crate::tsv::encode_row(&["v1".into(), rel, hash]));
+    }
+    atomic_write(&baseline_path(data_dir), text.as_bytes())
+}
+
+/// Changes on disk since the last explicit export or accepted read. A missing baseline with
+/// existing shortcuts means their history is unknown and they must not be overwritten silently.
+pub fn external_changes(data_dir: &Path) -> Result<ExternalChanges, String> {
+    let actual = shortcut_snapshot(&local_groups_root(data_dir))?;
+    if actual.is_empty() {
+        return Ok(ExternalChanges::default());
+    }
+    let Some(baseline) = load_baseline(data_dir)? else {
+        return Ok(ExternalChanges {
+            added: actual.len(),
+            ..Default::default()
+        });
+    };
+    let mut changes = ExternalChanges::default();
+    for (rel, hash) in &actual {
+        match baseline.get(rel) {
+            None => changes.added += 1,
+            Some(old) if old != hash => changes.modified += 1,
+            _ => {}
+        }
+    }
+    changes.removed = baseline.keys().filter(|k| !actual.contains_key(*k)).count();
+    Ok(changes)
 }
 
 #[cfg(test)]

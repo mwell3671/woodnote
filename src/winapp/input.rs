@@ -467,6 +467,155 @@ impl WinApp {
         }
     }
 
+    // ---------------------------------------------------------------- local groups
+    fn show_local_notice(&mut self, title: impl Into<String>, lines: Vec<String>, error: bool) {
+        self.local_notice_title = title.into();
+        self.local_notice_lines = lines;
+        self.local_notice_error = error;
+        self.local_menu_open = false;
+        self.modal = Some(Modal::LocalResult);
+        self.invalidate();
+    }
+
+    fn export_and_open_local_groups(&mut self) {
+        match self.core.export_local_groups() {
+            Ok(report) => {
+                let root = self.core.local_groups_dir();
+                let opened = std::process::Command::new("explorer.exe")
+                    .arg(&root)
+                    .spawn();
+                let mut lines = vec![
+                    format!(
+                        "新建 {}，更新 {}，未变 {}，清理过期 {}。",
+                        report.created, report.updated, report.unchanged, report.removed
+                    ),
+                    format!("位置：{}", root.display()),
+                ];
+                if !report.skipped.is_empty() {
+                    lines.push(format!(
+                        "未导出 {} 项（条件不符或目标不可用）。",
+                        report.skipped.len()
+                    ));
+                }
+                let mut error = false;
+                if report.failures.is_empty() {
+                    match opened {
+                        Ok(_) => lines.push("已用资源管理器打开。".into()),
+                        Err(e) => {
+                            error = true;
+                            lines.push(format!("导出成功，但无法打开资源管理器：{e}"));
+                        }
+                    }
+                } else {
+                    error = true;
+                    lines.push(format!("有 {} 个文件未写入：", report.failures.len()));
+                    for failure in report.failures.iter().take(4) {
+                        lines.push(format!("{} — {}", failure.path.display(), failure.reason));
+                    }
+                    lines.push("失败项未记入同步基线，下次打开会再次提示。".into());
+                }
+                self.show_local_notice("本地分类导出结果", lines, error);
+            }
+            Err(e) => {
+                self.set_status(e.clone(), true);
+                self.show_local_notice("无法打开本地分类文件夹", vec![e], true);
+            }
+        }
+    }
+
+    fn open_local_groups_clicked(&mut self) {
+        self.local_menu_open = false;
+        match self.core.local_groups_changes() {
+            Ok(changes) if changes.total() == 0 => self.export_and_open_local_groups(),
+            Ok(changes) => {
+                self.local_notice_title = "覆盖外部未读改动？".into();
+                self.local_notice_lines = vec![
+                    format!(
+                        "检测到快捷方式新增 {}、修改 {}、缺失 {}。",
+                        changes.added, changes.modified, changes.removed
+                    ),
+                    "继续会按当前台账重写本地分类文件夹。".into(),
+                    "外部移动、改目标或新增的快捷方式可能被覆盖；不会删除非受管文件。".into(),
+                    "点“取消”不会改动任何文件。".into(),
+                ];
+                self.local_notice_error = false;
+                self.modal = Some(Modal::LocalOverwrite);
+                self.invalidate();
+            }
+            Err(e) => self.show_local_notice("无法检查外部改动", vec![e], true),
+        }
+    }
+
+    fn read_local_groups_clicked(&mut self) {
+        self.local_menu_open = false;
+        let root = self.core.local_groups_dir();
+        if !root.is_dir() {
+            self.show_local_notice(
+                "还没有本地分类文件夹",
+                vec![
+                    format!("请先点「打开本地分类文件夹」生成：{}", root.display()),
+                    "读取不会自动创建目录，也不会改动台账。".into(),
+                ],
+                false,
+            );
+            return;
+        }
+        match self.core.read_local_groups() {
+            Ok(outcome) => {
+                let r = &outcome.report;
+                let a = &outcome.applied;
+                let mut lines = vec![
+                    format!("已移动 {} 项，新增 {} 项。", a.moved, a.added),
+                    format!(
+                        "缺失 {}，冲突 {}，重复 {}，无效 {}，未知目录 {}。",
+                        r.missing.len(),
+                        r.conflicts.len(),
+                        r.duplicates.len(),
+                        r.invalid.len(),
+                        r.unknown_folders.len()
+                    ),
+                    "备注、固定状态、手工锁和布局保持不变。".into(),
+                ];
+                if !a.skipped.is_empty() {
+                    lines.push(format!("未应用 {} 项：", a.skipped.len()));
+                    for skip in a.skipped.iter().take(3) {
+                        lines.push(format!("{} — {}", skip.id, skip.reason));
+                    }
+                }
+                if !r.complete {
+                    lines.push("目录或条目读取不完整，本次没有应用任何移动或新增。".into());
+                }
+                if !r.missing.is_empty() {
+                    lines.push("缺失项只报告，不删除记录。".into());
+                }
+                if !r.conflicts.is_empty() {
+                    lines.push("冲突项保留原分类；请先处理同一软件出现在多个目录的情况。".into());
+                }
+                if !r.issues.is_empty() {
+                    for issue in r.issues.iter().take(3) {
+                        lines.push(format!(
+                            "读取问题：{} — {}",
+                            issue.path.display(),
+                            issue.reason
+                        ));
+                    }
+                }
+                if let Some(warning) = &outcome.baseline_warning {
+                    lines.push(format!("同步基线未保存：{warning}"));
+                }
+                let error = !r.complete
+                    || !r.issues.is_empty()
+                    || !r.conflicts.is_empty()
+                    || outcome.baseline_warning.is_some();
+                self.show_local_notice("本地分类读取结果", lines, error);
+            }
+            Err(e) => {
+                self.set_status(e.clone(), true);
+                self.show_local_notice("无法读取本地分类", vec![e], true);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- actions
     pub fn trigger_action(&mut self, action: Action) {
         match action {
@@ -610,8 +759,25 @@ impl WinApp {
             Action::GroupingMenu => {
                 self.layout_menu_open = false;
                 self.layout_flyout = None;
+                self.local_menu_open = false;
                 self.group_menu_open = !self.group_menu_open;
                 self.invalidate();
+                return;
+            }
+            Action::LocalGroupsMenu => {
+                self.group_menu_open = false;
+                self.layout_menu_open = false;
+                self.layout_flyout = None;
+                self.local_menu_open = !self.local_menu_open;
+                self.invalidate();
+                return;
+            }
+            Action::ExportLocalGroups => {
+                self.open_local_groups_clicked();
+                return;
+            }
+            Action::ReadLocalGroups => {
+                self.read_local_groups_clicked();
                 return;
             }
             Action::SetGrouping(mode) => {
@@ -731,6 +897,21 @@ impl WinApp {
 
     // ---------------------------------------------------------------- hit helpers
     fn toolbar_hit(&self, x: f32, y: f32) -> Option<Action> {
+        let (lx, ly, lw, lh) = self.local_button_rect;
+        if self.core.settings.view == ViewMode::Outline
+            && lw > 0.0
+            && x >= lx
+            && x <= lx + lw
+            && y >= ly
+            && y <= ly + lh
+        {
+            return Some(Action::LocalGroupsMenu);
+        }
+        if self.local_menu_open {
+            if let Some(hit) = self.local_menu_hits.iter().find(|h| h.contains(x, y)) {
+                return Some(hit.action);
+            }
+        }
         self.toolbar_hits
             .iter()
             .find(|h| h.contains(x, y))
@@ -1229,6 +1410,7 @@ impl WinApp {
                                 Vec2::new(drag.grab_world.0, drag.grab_world.1),
                             );
                         }
+                        self.trace_drag("move");
                         // Cards are already at the pointer; frame-bound paint will advance the
                         // tether particles once, while drop testing uses the live positions now.
                         let (t, v) = self.effective_drop(mx, my, &drag.key, drag.kind);
@@ -1397,6 +1579,25 @@ impl WinApp {
                 self.invalidate();
                 return;
             }
+            Some(Modal::LocalOverwrite) => {
+                let (_, cancel, confirm) = self.local_modal_layout();
+                self.modal = None;
+                if inside(confirm) {
+                    self.export_and_open_local_groups();
+                } else if !inside(cancel) {
+                    self.invalidate();
+                }
+                self.invalidate();
+                return;
+            }
+            Some(Modal::LocalResult) => {
+                let (card, _, confirm) = self.local_modal_layout();
+                if inside(confirm) || inside(card) {
+                    self.modal = None;
+                    self.invalidate();
+                }
+                return;
+            }
             Some(Modal::Settings) => {
                 let (card, close) = self.settings_layout();
                 let row = (card.0 + 32.0, card.1 + 102.0, card.2 - 64.0, 48.0);
@@ -1477,7 +1678,20 @@ impl WinApp {
             {
                 self.group_menu_open = false;
             }
+            if self.local_menu_open
+                && !matches!(
+                    action,
+                    Action::LocalGroupsMenu | Action::ExportLocalGroups | Action::ReadLocalGroups
+                )
+            {
+                self.local_menu_open = false;
+            }
             self.trigger_action(action);
+            return;
+        }
+        if self.local_menu_open {
+            self.local_menu_open = false;
+            self.invalidate();
             return;
         }
         if self.group_menu_open {
@@ -2619,10 +2833,13 @@ impl WinApp {
             self.show_settings_window();
             return;
         }
-        if vk == VK_ESCAPE.0 && (self.layout_menu_open || self.group_menu_open) {
+        if vk == VK_ESCAPE.0
+            && (self.layout_menu_open || self.group_menu_open || self.local_menu_open)
+        {
             self.layout_menu_open = false;
             self.layout_flyout = None;
             self.group_menu_open = false;
+            self.local_menu_open = false;
             self.invalidate();
             return;
         }

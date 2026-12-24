@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "woodnote"
-version = "0.4.0-preview.4"
+version = "0.5.0-preview.1"
 dependencies = [
  "ed25519-dalek",
  "hex",
