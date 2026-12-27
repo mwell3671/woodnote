@@ -1,3 +1,4 @@
+pub mod display_font;
 mod fan;
 pub mod layout;
 pub mod outline;

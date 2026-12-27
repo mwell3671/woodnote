@@ -361,7 +361,7 @@ impl WinApp {
             (self.fallback_rename_rect(), 14.0)
         };
         let bg = if self.core.settings.view == ViewMode::Outline {
-            WARM.panel.blend(WARM.accent_soft, 190.0 / 255.0)
+            WARM.paper.blend(WARM.cinnabar_tint, 190.0 / 255.0)
         } else {
             WARM.branch_fill(self.core.view.color_of(id).min(7))
         };
@@ -392,7 +392,7 @@ impl WinApp {
             (ex, ey, ew, eh),
             14.0,
             false,
-            WARM.panel,
+            WARM.paper,
         );
     }
 
@@ -696,7 +696,7 @@ impl WinApp {
                     self.start_deep_scan();
                 }
             }
-            Action::More => self.show_more_menu(),
+            Action::More => self.open_more_menu(),
             Action::TitleMinimize => {
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
@@ -719,7 +719,7 @@ impl WinApp {
             }
             Action::TitleClose => {
                 self.layout_menu_open = false;
-                self.group_menu_open = false;
+                self.menu = None;
                 self.layout_flyout = None;
                 self.modal = Some(Modal::CloseConfirm);
                 self.invalidate();
@@ -756,16 +756,8 @@ impl WinApp {
                 self.invalidate();
                 return;
             }
-            Action::GroupingMenu => {
-                self.layout_menu_open = false;
-                self.layout_flyout = None;
-                self.local_menu_open = false;
-                self.group_menu_open = !self.group_menu_open;
-                self.invalidate();
-                return;
-            }
             Action::LocalGroupsMenu => {
-                self.group_menu_open = false;
+                self.menu = None;
                 self.layout_menu_open = false;
                 self.layout_flyout = None;
                 self.local_menu_open = !self.local_menu_open;
@@ -779,25 +771,6 @@ impl WinApp {
             Action::ReadLocalGroups => {
                 self.read_local_groups_clicked();
                 return;
-            }
-            Action::SetGrouping(mode) => {
-                self.group_menu_open = false;
-                match self.core.set_grouping(mode) {
-                    Ok(changed) => {
-                        if changed && self.core.settings.view == ViewMode::Canvas {
-                            self.refit_canvas();
-                        }
-                        self.set_status(
-                            if mode == woodnote::settings::GroupingMode::Initial {
-                                "已切换为首字母分组 · 仅用于浏览，不改动原分类和手工位置"
-                            } else {
-                                "已切回自分类"
-                            },
-                            false,
-                        );
-                    }
-                    Err(e) => self.set_status(e, true),
-                }
             }
         }
         if self.core.settings.view == ViewMode::Canvas
@@ -915,11 +888,6 @@ impl WinApp {
         self.toolbar_hits
             .iter()
             .find(|h| h.contains(x, y))
-            .or_else(|| {
-                self.group_menu_open
-                    .then(|| self.group_menu_hits.iter().find(|h| h.contains(x, y)))
-                    .flatten()
-            })
             .or_else(|| {
                 self.layout_menu_open
                     .then(|| {
@@ -1291,6 +1259,10 @@ impl WinApp {
             return;
         }
         // Hover only.
+        if self.menu.is_some() {
+            self.update_menu_hover(mx, my);
+            return;
+        }
         let mut changed = false;
         let ha = self.toolbar_hit(mx, my);
         if self.hover_action != ha {
@@ -1628,6 +1600,10 @@ impl WinApp {
             }
             None => {}
         }
+        if self.menu.is_some() {
+            self.menu_click(mx, my);
+            return;
+        }
         if let Some(ed) = self.editor.clone() {
             let (ex, ey, ew, eh) = ed.rect;
             if !(mx >= ex as f32
@@ -1673,11 +1649,7 @@ impl WinApp {
                 self.layout_menu_open = false;
                 self.layout_flyout = None;
             }
-            if self.group_menu_open
-                && !matches!(action, Action::GroupingMenu | Action::SetGrouping(_))
-            {
-                self.group_menu_open = false;
-            }
+            self.menu = None;
             if self.local_menu_open
                 && !matches!(
                     action,
@@ -1691,11 +1663,6 @@ impl WinApp {
         }
         if self.local_menu_open {
             self.local_menu_open = false;
-            self.invalidate();
-            return;
-        }
-        if self.group_menu_open {
-            self.group_menu_open = false;
             self.invalidate();
             return;
         }
@@ -2309,221 +2276,417 @@ impl WinApp {
         false
     }
 
-    // ---------------------------------------------------------------- right-click / more menus
-    fn append_menu(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, label: &str) {
-        let w = wide(label);
-        unsafe {
-            let _ = AppendMenuW(menu, flags, id, PCWSTR(w.as_ptr()));
+    // ---------------------------------------------------------------- popup menus
+    fn open_menu(&mut self, items: Vec<super::menu::MenuItem>, origin: (f32, f32)) {
+        self.layout_menu_open = false;
+        self.layout_flyout = None;
+        self.local_menu_open = false;
+        self.menu = Some(super::menu::PopupMenu::new(items, origin));
+        self.invalidate();
+    }
+
+    fn open_more_menu(&mut self) {
+        let Some(hit) = self.toolbar_hits.iter().find(|h| h.action == Action::More) else {
+            return;
+        };
+        let items = self.more_menu_items();
+        self.open_menu(items, (hit.x, hit.y + hit.h + 6.0));
+    }
+
+    /// The overflow menu. Everything that is not needed on every visit lives here, so the
+    /// toolbar can stay quiet.
+    fn more_menu_items(&self) -> Vec<super::menu::MenuItem> {
+        use super::menu::{MenuCommand as C, MenuItem};
+        use woodnote::settings::GroupingMode;
+        let settings = &self.core.settings;
+        let has_background = !settings.canvas_background.is_empty() || settings.canvas_wallpaper;
+        let deep_running = self.deep_rx.is_some();
+        vec![
+            MenuItem::check("柔和动效", C::ToggleAnimation, settings.animation),
+            MenuItem::check("显示系统组件", C::ToggleSystem, settings.show_system),
+            MenuItem::check("显示隐藏项", C::ToggleHidden, settings.show_hidden),
+            MenuItem::separator(),
+            MenuItem::submenu(
+                "画布背景",
+                vec![
+                    MenuItem::item("选择本地图片…", C::SelectBackground),
+                    MenuItem::check(
+                        "使用当前 Windows 桌面壁纸",
+                        C::ToggleWallpaper,
+                        settings.canvas_wallpaper,
+                    ),
+                    MenuItem::separator(),
+                    MenuItem::item("清除画布背景", C::ClearBackground).enabled_if(has_background),
+                ],
+            ),
+            MenuItem::submenu(
+                "分组方式",
+                vec![
+                    MenuItem::check(
+                        "自分类",
+                        C::SetGrouping(GroupingMode::Category),
+                        settings.grouping == GroupingMode::Category,
+                    ),
+                    MenuItem::check(
+                        "首字母",
+                        C::SetGrouping(GroupingMode::Initial),
+                        settings.grouping == GroupingMode::Initial,
+                    ),
+                ],
+            ),
+            MenuItem::item(
+                if deep_running {
+                    "停止全盘深挖"
+                } else {
+                    "全盘深挖…"
+                },
+                C::DeepScan,
+            )
+            .enabled_if(deep_running || !self.scanning),
+            MenuItem::separator(),
+            MenuItem::item("重置当前布局…", C::ResetLayout).enabled_if(self.core.manual_layout()),
+            MenuItem::separator(),
+            MenuItem::item("设置…", C::Settings).shortcut("Ctrl+,"),
+            MenuItem::item("打开数据目录", C::OpenDataDir),
+            MenuItem::separator(),
+            MenuItem::item("退出木笺", C::Exit),
+        ]
+    }
+
+    fn context_menu_items(
+        &self,
+        key: &str,
+        kind: LayoutKindOrRow,
+    ) -> Option<Vec<super::menu::MenuItem>> {
+        use super::menu::{MenuCommand as C, MenuItem};
+        let key = key.to_string();
+        if kind == LayoutKindOrRow::App {
+            let item = self.core.item(&key)?;
+            let located = woodnote::launch::file_location(item).is_some();
+            let mut items = Vec::new();
+            if item.kind == ItemKind::Other {
+                items.push(MenuItem::item("打开所在位置", C::Launch(key.clone())));
+            } else if item.launchable() {
+                items.push(MenuItem::item("启动", C::Launch(key.clone())).shortcut("Enter"));
+            }
+            items
+                .push(MenuItem::item("复制文件地址", C::CopyPath(key.clone())).enabled_if(located));
+            items.push(
+                MenuItem::item("打开文件所在位置", C::OpenLocation(key.clone()))
+                    .enabled_if(located),
+            );
+            items.push(MenuItem::separator());
+            items.push(MenuItem::item("编辑备注…", C::EditNotes(key.clone())).shortcut("F2"));
+            items.push(MenuItem::submenu(
+                "移动到文件夹",
+                self.editable_move_targets()
+                    .into_iter()
+                    .map(|(target, label)| {
+                        MenuItem::item(
+                            label,
+                            C::MoveItem {
+                                key: key.clone(),
+                                target,
+                            },
+                        )
+                    })
+                    .collect(),
+            ));
+            items.push(MenuItem::separator());
+            items.push(MenuItem::item(
+                if item.hidden {
+                    "取消隐藏"
+                } else {
+                    "隐藏此项"
+                },
+                C::ToggleItemHidden(key),
+            ));
+            return Some(items);
+        }
+        let is_root = key == ROOT;
+        let editable = !FolderTree::protected(&key) && !is_root;
+        let mut items = Vec::new();
+        if is_root {
+            items.push(MenuItem::item("新建顶层文件夹", C::NewSubfolder(key)));
+            return Some(items);
+        }
+        items.push(MenuItem::item("新建子文件夹", C::NewSubfolder(key.clone())));
+        items.push(
+            MenuItem::item("重命名", C::RenameFolder(key.clone()))
+                .shortcut("F2")
+                .enabled_if(editable),
+        );
+        items.push(
+            MenuItem::item("删除文件夹…", C::DeleteFolder(key.clone()))
+                .shortcut("Delete")
+                .enabled_if(editable),
+        );
+        items.push(MenuItem::separator());
+        items.push(MenuItem::item("上移", C::MoveFolderUp(key.clone())).enabled_if(editable));
+        items.push(MenuItem::item("下移", C::MoveFolderDown(key.clone())).enabled_if(editable));
+        items.push(MenuItem::separator());
+        let expanded = if self.core.settings.view == ViewMode::Canvas {
+            self.core.canvas_is_expanded(&key)
+        } else {
+            self.core
+                .folders
+                .get(&key)
+                .map(|f| f.expanded)
+                .unwrap_or(true)
+        };
+        items.push(MenuItem::item(
+            if expanded { "折叠" } else { "展开" },
+            C::ToggleFolderExpanded(key),
+        ));
+        Some(items)
+    }
+
+    fn menu_click(&mut self, mx: f32, my: f32) {
+        let click = self.menu.as_mut().map(|menu| menu.click(mx, my));
+        match click {
+            Some(super::menu::MenuClick::Run(command)) => {
+                self.menu = None;
+                self.run_menu_command(command);
+            }
+            Some(super::menu::MenuClick::Outside) => {
+                self.menu = None;
+                self.invalidate();
+            }
+            _ => {}
         }
     }
 
-    fn popup_at_cursor(&self, menu: HMENU) -> i32 {
-        unsafe {
-            // `self.mouse` is in logical units for hit-testing. Menus must open in physical
-            // screen space, so ask Windows for the real cursor rather than mixing the two.
-            let mut pt = POINT::default();
-            if GetCursorPos(&mut pt).is_err() {
-                pt = POINT {
-                    x: (self.mouse.0 * self.ui_scale).round() as i32,
-                    y: (self.mouse.1 * self.ui_scale).round() as i32,
-                };
-                let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut pt);
-            }
-            let _ = SetForegroundWindow(self.hwnd);
-            let r = TrackPopupMenuEx(
-                menu,
-                (TPM_RETURNCMD | TPM_RIGHTBUTTON).0 as u32,
-                pt.x,
-                pt.y,
-                self.hwnd,
-                None,
-            );
-            r.0
+    fn update_menu_hover(&mut self, mx: f32, my: f32) {
+        let changed = self.menu.as_mut().is_some_and(|menu| menu.hover_at(mx, my));
+        if changed {
+            self.invalidate();
         }
     }
 
-    pub fn show_more_menu(&mut self) {
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
-            let chk = |b: bool| if b { MF_CHECKED } else { MF_UNCHECKED };
-            let mut id = 1000usize;
-            let id_anim = id;
-            id += 1;
-            let id_sys = id;
-            id += 1;
-            let id_hidden = id;
-            id += 1;
-            let id_auto = id;
-            id += 1;
-            let id_open = id;
-            id += 1;
-            let id_exit = id;
-            id += 1;
-            let id_settings = id;
-            let id_select_bg = 1100usize;
-            let id_wallpaper = 1101usize;
-            let id_clear_bg = 1102usize;
-            Self::append_menu(
-                menu,
-                MF_STRING | chk(self.core.settings.animation),
-                id_anim,
-                "柔和果冻动效",
-            );
-            Self::append_menu(
-                menu,
-                MF_STRING | chk(self.core.settings.show_system),
-                id_sys,
-                "显示系统组件",
-            );
-            Self::append_menu(
-                menu,
-                MF_STRING | chk(self.core.settings.show_hidden),
-                id_hidden,
-                "显示隐藏项",
-            );
-            Self::append_menu(menu, MF_SEPARATOR, 0, "");
-            if let Ok(bg_menu) = CreatePopupMenu() {
-                Self::append_menu(bg_menu, MF_STRING, id_select_bg, "选择本地图片…");
-                Self::append_menu(
-                    bg_menu,
-                    MF_STRING | chk(self.core.settings.canvas_wallpaper),
-                    id_wallpaper,
-                    "使用当前 Windows 桌面壁纸",
-                );
-                let has_bg = !self.core.settings.canvas_background.is_empty()
-                    || self.core.settings.canvas_wallpaper;
-                Self::append_menu(bg_menu, MF_SEPARATOR, 0, "");
-                Self::append_menu(
-                    bg_menu,
-                    MF_STRING | if has_bg { MF_STRING } else { MF_GRAYED },
-                    id_clear_bg,
-                    "清除画布背景",
-                );
-                Self::append_menu(menu, MF_POPUP, bg_menu.0 as usize, "画布背景");
-            }
-            Self::append_menu(menu, MF_SEPARATOR, 0, "");
-            if self.core.manual_layout() {
-                Self::append_menu(menu, MF_STRING, id_auto, "重置当前布局…");
-            } else {
-                Self::append_menu(
-                    menu,
-                    MF_STRING | MF_GRAYED,
-                    id_auto,
-                    "重置当前布局（当前已是初始排列）",
-                );
-            }
-            Self::append_menu(menu, MF_SEPARATOR, 0, "");
-            Self::append_menu(menu, MF_STRING, id_settings, "设置…");
-            Self::append_menu(menu, MF_STRING, id_open, "打开数据目录");
-            Self::append_menu(menu, MF_STRING, id_exit, "退出");
-            let cmd = self.popup_at_cursor(menu);
-            let _ = DestroyMenu(menu);
-            match cmd as usize {
-                x if x == id_anim => {
-                    let newv = !self.core.settings.animation;
-                    if let Err(e) = self.core.set_animation(newv) {
-                        self.set_status(e, true);
-                    } else {
+    fn run_menu_command(&mut self, command: super::menu::MenuCommand) {
+        use super::menu::MenuCommand as C;
+        match command {
+            C::ToggleAnimation => {
+                let on = !self.core.settings.animation;
+                match self.core.set_animation(on) {
+                    Err(e) => self.set_status(e, true),
+                    Ok(()) => {
                         self.set_status(
-                            if newv {
-                                "柔和果冻动效已开启"
+                            if on {
+                                "柔和动效已开启"
                             } else {
-                                "柔和果冻动效已关闭，静止更彻底"
+                                "柔和动效已关闭，静止更彻底"
                             },
                             false,
                         );
-                        if newv {
+                        if on {
                             self.ensure_timer();
                         }
                     }
                 }
-                x if x == id_sys => {
-                    let newv = !self.core.settings.show_system;
-                    if let Err(e) = self.core.set_show_system(newv) {
-                        self.set_status(e, true);
-                    } else {
-                        self.set_status(
-                            if newv {
-                                "已显示系统组件"
-                            } else {
-                                "已隐藏系统组件"
-                            },
-                            false,
-                        );
-                    }
+            }
+            C::ToggleSystem => {
+                let on = !self.core.settings.show_system;
+                match self.core.set_show_system(on) {
+                    Err(e) => self.set_status(e, true),
+                    Ok(()) => self.set_status(
+                        if on {
+                            "已显示系统组件"
+                        } else {
+                            "已隐藏系统组件"
+                        },
+                        false,
+                    ),
                 }
-                x if x == id_hidden => {
-                    let newv = !self.core.settings.show_hidden;
-                    if let Err(e) = self.core.set_show_hidden(newv) {
-                        self.set_status(e, true);
-                    } else {
-                        self.set_status(
-                            if newv {
-                                "已显示隐藏项"
-                            } else {
-                                "已隐藏被隐藏的条目"
-                            },
-                            false,
-                        );
-                    }
+            }
+            C::ToggleHidden => {
+                let on = !self.core.settings.show_hidden;
+                match self.core.set_show_hidden(on) {
+                    Err(e) => self.set_status(e, true),
+                    Ok(()) => self.set_status(
+                        if on {
+                            "已显示隐藏项"
+                        } else {
+                            "已隐藏被隐藏的条目"
+                        },
+                        false,
+                    ),
                 }
-                x if x == id_select_bg => self.choose_canvas_background(),
-                x if x == id_wallpaper => {
-                    let on = !self.core.settings.canvas_wallpaper;
-                    match self.core.set_canvas_wallpaper(on) {
-                        Ok(_) => {
-                            self.gdip.clear_background();
-                            self.wallpaper_source = None;
-                            self.background_generation = self.background_generation.wrapping_add(1);
-                            self.sync_wallpaper_timer();
-                            if on {
-                                self.refresh_desktop_wallpaper(true);
-                            } else {
-                                self.set_status("已停止跟随桌面壁纸，恢复纯色背景", false);
-                            }
-                            self.invalidate();
-                        }
-                        Err(e) => self.set_status(e, true),
-                    }
-                }
-                x if x == id_settings => self.show_settings_window(),
-                x if x == id_clear_bg => match self.core.clear_canvas_background() {
-                    Ok(()) => {
+            }
+            C::SelectBackground => self.choose_canvas_background(),
+            C::ToggleWallpaper => {
+                let on = !self.core.settings.canvas_wallpaper;
+                match self.core.set_canvas_wallpaper(on) {
+                    Err(e) => self.set_status(e, true),
+                    Ok(_) => {
                         self.gdip.clear_background();
                         self.wallpaper_source = None;
                         self.background_generation = self.background_generation.wrapping_add(1);
                         self.sync_wallpaper_timer();
-                        self.set_status("已清除画布背景", false);
-                        self.invalidate();
-                    }
-                    Err(e) => self.set_status(e, true),
-                },
-                x if x == id_auto => {
-                    if self.core.manual_layout() {
-                        self.modal = Some(Modal::ResetLayout);
-                        self.invalidate();
+                        if on {
+                            self.refresh_desktop_wallpaper(true);
+                        } else {
+                            self.set_status("已停止跟随桌面壁纸，恢复木案底色", false);
+                        }
                     }
                 }
-                x if x == id_open => {
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(&self.core.paths.dir)
-                        .spawn();
-                }
-                x if x == id_exit => {
-                    self.modal = Some(Modal::CloseConfirm);
-                    self.invalidate();
-                }
-                _ => {}
             }
-            if self.core.settings.view == ViewMode::Canvas
-                && self.core.settings.canvas_mode == CanvasMode::Life
-                && self.core.settings.animation
-            {
-                self.ensure_timer();
+            C::ClearBackground => match self.core.clear_canvas_background() {
+                Err(e) => self.set_status(e, true),
+                Ok(()) => {
+                    self.gdip.clear_background();
+                    self.wallpaper_source = None;
+                    self.background_generation = self.background_generation.wrapping_add(1);
+                    self.sync_wallpaper_timer();
+                    self.set_status("已清除画布背景", false);
+                }
+            },
+            C::SetGrouping(mode) => match self.core.set_grouping(mode) {
+                Err(e) => self.set_status(e, true),
+                Ok(changed) => {
+                    if changed && self.core.settings.view == ViewMode::Canvas {
+                        self.refit_canvas();
+                    }
+                    self.set_status(
+                        if mode == woodnote::settings::GroupingMode::Initial {
+                            "已切换为首字母分组 · 仅用于浏览，不改动原分类和手工位置"
+                        } else {
+                            "已切回自分类"
+                        },
+                        false,
+                    );
+                }
+            },
+            C::DeepScan => {
+                if self.deep_rx.is_some() {
+                    self.stop_deep_scan();
+                } else if self.scanning {
+                    self.set_status("正在刷新软件来源，稍等一下再开始全盘深挖", true);
+                } else {
+                    self.start_deep_scan();
+                }
             }
-            self.stop_timer_if_idle();
-            self.invalidate();
+            C::ResetLayout => {
+                if self.core.manual_layout() {
+                    self.modal = Some(Modal::ResetLayout);
+                }
+            }
+            C::Settings => self.show_settings_window(),
+            C::OpenDataDir => {
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg(&self.core.paths.dir)
+                    .spawn();
+            }
+            C::Exit => self.modal = Some(Modal::CloseConfirm),
+            C::Launch(key) => {
+                if self
+                    .core
+                    .item(&key)
+                    .is_some_and(|it| it.kind == ItemKind::Other)
+                {
+                    self.open_selected_location(&key);
+                } else {
+                    self.launch_item_by_id(&key);
+                }
+            }
+            C::CopyPath(key) => {
+                if let Some(item) = self.core.item(&key) {
+                    match woodnote::launch::copy_location_text(item) {
+                        Ok((kind, _)) => {
+                            let noun = if kind == woodnote::launch::LocationKind::Directory {
+                                "文件夹地址"
+                            } else {
+                                "文件地址"
+                            };
+                            self.set_status(format!("已复制{noun}"), false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+            C::OpenLocation(key) => {
+                if let Some(item) = self.core.item(&key) {
+                    match woodnote::launch::open_in_explorer(item) {
+                        Ok(()) => self.set_status(format!("已打开 {} 所在位置", item.name), false),
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+            C::EditNotes(key) => self.begin_edit_notes(&key),
+            C::ToggleItemHidden(key) => match self.core.toggle_item_hidden(&key) {
+                Ok(()) => self.set_status("已更新显示状态", false),
+                Err(e) => self.set_status(e, true),
+            },
+            C::MoveItem { key, target } => match self.core.move_item_to(&key, &target) {
+                Ok(_) => {
+                    self.set_status(
+                        format!("已移动到「{}」", self.core.folders.name_of(&target)),
+                        false,
+                    );
+                    self.ensure_timer();
+                }
+                Err(e) => self.set_status(e, true),
+            },
+            C::NewSubfolder(parent) => match self.core.create_folder_auto(&parent) {
+                Ok(id) => {
+                    self.selected = Some(id.clone());
+                    self.draw_all();
+                    self.begin_rename_folder(&id);
+                }
+                Err(e) => self.set_status(e, true),
+            },
+            C::RenameFolder(key) => self.begin_rename_folder(&key),
+            C::DeleteFolder(key) => {
+                let ok = unsafe {
+                    MessageBoxW(
+                        Some(self.hwnd),
+                        PCWSTR(wide("删除这个文件夹吗？\n\n里面的软件会退回「待分类」，不会删除任何软件或备注。").as_ptr()),
+                        PCWSTR(wide("删除文件夹").as_ptr()),
+                        MB_YESNO | MB_ICONQUESTION,
+                    ) == IDYES
+                };
+                if ok {
+                    match self.core.delete_folder(&key) {
+                        Ok(()) => {
+                            self.selected = None;
+                            self.set_status("文件夹已删除，内容已退回待分类", false);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+            C::MoveFolderUp(key) => {
+                if let Err(e) = self.core.move_sibling(&key, -1) {
+                    self.set_status(e, true);
+                }
+            }
+            C::MoveFolderDown(key) => {
+                if let Err(e) = self.core.move_sibling(&key, 1) {
+                    self.set_status(e, true);
+                }
+            }
+            C::ToggleFolderExpanded(key) => {
+                let result = if self.core.settings.view == ViewMode::Canvas {
+                    self.core.toggle_canvas_expanded(&key)
+                } else {
+                    self.core.toggle_expanded(&key)
+                };
+                if let Err(e) = result {
+                    self.set_status(e, true);
+                }
+                if self.core.settings.view == ViewMode::Canvas {
+                    self.refit_canvas();
+                }
+            }
         }
+        if self.core.settings.view == ViewMode::Canvas
+            && self.core.settings.canvas_mode == CanvasMode::Life
+            && self.core.settings.animation
+        {
+            self.ensure_timer();
+        }
+        self.stop_timer_if_idle();
+        self.invalidate();
     }
 
     pub fn on_rbutton_up(&mut self, hwnd: HWND, lparam: LPARAM) {
@@ -2580,226 +2743,13 @@ impl WinApp {
         let Some((key, kind)) = hit else { return };
         self.selected = Some(key.clone());
         self.invalidate();
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
-            let cmd: i32;
-            let mut move_targets: Vec<String> = Vec::new();
-            if kind == LayoutKindOrRow::App {
-                if let Some(it) = self.core.item(&key).cloned() {
-                    let mut id = 2000usize;
-                    let id_launch = id;
-                    id += 1;
-                    let id_loc = id;
-                    id += 1;
-                    let id_copy_path = id;
-                    id += 1;
-                    let id_notes = id;
-                    id += 1;
-                    let id_move_base = id;
-                    id += 1;
-                    let id_hide = id;
-                    if it.kind == ItemKind::Other {
-                        Self::append_menu(menu, MF_STRING, id_launch, "打开所在位置");
-                    } else if it.launchable() {
-                        Self::append_menu(menu, MF_STRING, id_launch, "启动");
-                    }
-                    let loc_flags = if woodnote::launch::file_location(&it).is_some() {
-                        MF_STRING
-                    } else {
-                        MF_STRING | MF_GRAYED
-                    };
-                    Self::append_menu(menu, loc_flags, id_copy_path, "复制文件地址");
-                    Self::append_menu(menu, loc_flags, id_loc, "打开文件所在位置");
-                    Self::append_menu(menu, MF_SEPARATOR, 0, "");
-                    Self::append_menu(menu, MF_STRING, id_notes, "编辑备注…");
-                    // 移动到文件夹 submenu.
-                    let Ok(sub) = CreatePopupMenu() else {
-                        let _ = DestroyMenu(menu);
-                        return;
-                    };
-                    let mut mid = id_move_base;
-                    for f in self.editable_move_targets() {
-                        move_targets.push(f.0.clone());
-                        Self::append_menu(sub, MF_STRING, mid, &f.1);
-                        mid += 1;
-                    }
-                    Self::append_menu(menu, MF_POPUP, sub.0 as usize, "移动到文件夹");
-                    Self::append_menu(menu, MF_SEPARATOR, 0, "");
-                    Self::append_menu(
-                        menu,
-                        MF_STRING,
-                        id_hide,
-                        if it.hidden {
-                            "取消隐藏"
-                        } else {
-                            "隐藏此项"
-                        },
-                    );
-                    cmd = self.popup_at_cursor(menu);
-                    let _ = DestroyMenu(menu);
-                    if cmd as usize == id_launch {
-                        if it.kind == ItemKind::Other {
-                            self.open_selected_location(&key);
-                        } else {
-                            self.launch_item_by_id(&key);
-                        }
-                    } else if cmd as usize == id_copy_path {
-                        match woodnote::launch::copy_location_text(&it) {
-                            Ok((loc_kind, _)) => {
-                                let noun = if loc_kind == woodnote::launch::LocationKind::Directory
-                                {
-                                    "文件夹地址"
-                                } else {
-                                    "文件地址"
-                                };
-                                self.set_status(format!("已复制{noun}"), false);
-                            }
-                            Err(e) => self.set_status(e, true),
-                        }
-                    } else if cmd as usize == id_loc {
-                        match woodnote::launch::open_in_explorer(&it) {
-                            Ok(()) => {
-                                self.set_status(format!("已打开 {} 所在位置", it.name), false)
-                            }
-                            Err(e) => self.set_status(e, true),
-                        }
-                    } else if cmd as usize == id_notes {
-                        self.begin_edit_notes(&key);
-                    } else if cmd as usize == id_hide {
-                        match self.core.toggle_item_hidden(&key) {
-                            Ok(()) => self.set_status("已更新显示状态", false),
-                            Err(e) => self.set_status(e, true),
-                        }
-                    } else if (cmd as usize) >= id_move_base && (cmd as usize) < mid {
-                        if let Some(target) = move_targets.get(cmd as usize - id_move_base).cloned()
-                        {
-                            match self.core.move_item_to(&key, &target) {
-                                Ok(_) => {
-                                    self.set_status(
-                                        format!(
-                                            "已移动到「{}」",
-                                            self.core.folders.name_of(&target)
-                                        ),
-                                        false,
-                                    );
-                                    self.ensure_timer();
-                                }
-                                Err(e) => self.set_status(e, true),
-                            }
-                        }
-                    }
-                }
-            } else {
-                let is_root = key == ROOT;
-                let protected = FolderTree::protected(&key) || is_root;
-                let mut id = 3000usize;
-                let id_new = id;
-                id += 1;
-                let id_rename = id;
-                id += 1;
-                let id_delete = id;
-                id += 1;
-                let id_up = id;
-                id += 1;
-                let id_down = id;
-                id += 1;
-                let id_collapse = id;
-                if !is_root {
-                    Self::append_menu(menu, MF_STRING, id_new, "新建子文件夹");
-                    Self::append_menu(
-                        menu,
-                        MF_STRING | if protected { MF_GRAYED } else { MF_STRING },
-                        id_rename,
-                        "重命名\tF2",
-                    );
-                    Self::append_menu(
-                        menu,
-                        MF_STRING | if protected { MF_GRAYED } else { MF_STRING },
-                        id_delete,
-                        "删除文件夹…\tDelete",
-                    );
-                    Self::append_menu(menu, MF_SEPARATOR, 0, "");
-                    Self::append_menu(
-                        menu,
-                        MF_STRING | if protected { MF_GRAYED } else { MF_STRING },
-                        id_up,
-                        "上移",
-                    );
-                    Self::append_menu(
-                        menu,
-                        MF_STRING | if protected { MF_GRAYED } else { MF_STRING },
-                        id_down,
-                        "下移",
-                    );
-                    Self::append_menu(menu, MF_SEPARATOR, 0, "");
-                    let expanded = if self.core.settings.view == ViewMode::Canvas {
-                        self.core.canvas_is_expanded(&key)
-                    } else {
-                        self.core
-                            .folders
-                            .get(&key)
-                            .map(|f| f.expanded)
-                            .unwrap_or(true)
-                    };
-                    Self::append_menu(
-                        menu,
-                        MF_STRING,
-                        id_collapse,
-                        if expanded { "折叠" } else { "展开" },
-                    );
-                } else {
-                    Self::append_menu(menu, MF_STRING, id_new, "新建顶层文件夹");
-                }
-                cmd = self.popup_at_cursor(menu);
-                let _ = DestroyMenu(menu);
-                if cmd as usize == id_new {
-                    match self.core.create_folder_auto(&key) {
-                        Ok(fid) => {
-                            self.selected = Some(fid.clone());
-                            self.draw_all();
-                            self.begin_rename_folder(&fid);
-                        }
-                        Err(e) => self.set_status(e, true),
-                    }
-                } else if cmd as usize == id_rename && !protected {
-                    self.begin_rename_folder(&key);
-                } else if cmd as usize == id_delete && !protected {
-                    let ok = MessageBoxW(Some(self.hwnd), PCWSTR(wide("删除这个文件夹吗？\n\n里面的软件会退回「待分类」，不会删除任何软件或备注。").as_ptr()), PCWSTR(wide("删除文件夹").as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES;
-                    if ok {
-                        match self.core.delete_folder(&key) {
-                            Ok(()) => {
-                                self.selected = None;
-                                self.set_status("文件夹已删除，内容已退回待分类", false);
-                            }
-                            Err(e) => self.set_status(e, true),
-                        }
-                    }
-                } else if cmd as usize == id_up {
-                    if let Err(e) = self.core.move_sibling(&key, -1) {
-                        self.set_status(e, true);
-                    }
-                } else if cmd as usize == id_down {
-                    if let Err(e) = self.core.move_sibling(&key, 1) {
-                        self.set_status(e, true);
-                    }
-                } else if cmd as usize == id_collapse {
-                    let res = if self.core.settings.view == ViewMode::Canvas {
-                        self.core.toggle_canvas_expanded(&key)
-                    } else {
-                        self.core.toggle_expanded(&key)
-                    };
-                    if let Err(e) = res {
-                        self.set_status(e, true);
-                    }
-                    if self.core.settings.view == ViewMode::Canvas {
-                        self.refit_canvas();
-                    }
-                }
-            }
-            let _ = hwnd;
-            self.ensure_timer();
-            self.invalidate();
-        }
+        let Some(items) = self.context_menu_items(&key, kind) else {
+            return;
+        };
+        let _ = hwnd;
+        self.open_menu(items, (mx + 2.0, my + 2.0));
+        self.ensure_timer();
+        self.invalidate();
     }
 
     fn editable_move_targets(&self) -> Vec<(String, String)> {
@@ -2829,16 +2779,38 @@ impl WinApp {
             }
             return;
         }
+        if let Some(menu) = self.menu.as_mut() {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+            };
+            let keys = super::menu::MenuKeys {
+                escape: VK_ESCAPE.0 as u32,
+                up: VK_UP.0 as u32,
+                down: VK_DOWN.0 as u32,
+                left: VK_LEFT.0 as u32,
+                right: VK_RIGHT.0 as u32,
+                enter: VK_RETURN.0 as u32,
+            };
+            let key = menu.key(&keys, vk as u32);
+            match key {
+                super::menu::MenuKey::Close => self.menu = None,
+                super::menu::MenuKey::None => {}
+                super::menu::MenuKey::Run(command) => {
+                    self.menu = None;
+                    self.run_menu_command(command);
+                    return;
+                }
+            }
+            self.invalidate();
+            return;
+        }
         if ctrl && vk == 0xBC {
             self.show_settings_window();
             return;
         }
-        if vk == VK_ESCAPE.0
-            && (self.layout_menu_open || self.group_menu_open || self.local_menu_open)
-        {
+        if vk == VK_ESCAPE.0 && (self.layout_menu_open || self.local_menu_open) {
             self.layout_menu_open = false;
             self.layout_flyout = None;
-            self.group_menu_open = false;
             self.local_menu_open = false;
             self.invalidate();
             return;

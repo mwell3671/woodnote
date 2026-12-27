@@ -1,4 +1,6 @@
-/// Colour tokens for the warm-paper / muted-Morandi visual language.
+//! 木笺设计规范的 token。概念取自名字：木（木案）、笺（纸笺与栏线）、墨（文字与连线）、
+//! 朱（印章与状态）。数值的依据和用法见 `docs/DESIGN_SYSTEM.md`。
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -36,65 +38,80 @@ impl Rgb {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
-    pub canvas_top: Rgb,
-    pub canvas_bottom: Rgb,
-    pub canvas_glow: Rgb,
+    /// 木案：画布底色与木纹。
+    pub desk_top: Rgb,
+    pub desk_bottom: Rgb,
+    pub desk_light: Rgb,
+    pub desk_grain: Rgb,
+    /// 纸：笺纸、顶栏、面板，以及内嵌的凹槽。
     pub paper: Rgb,
-    pub paper_soft: Rgb,
-    pub panel: Rgb,
-    pub panel_alt: Rgb,
+    pub paper_hi: Rgb,
+    pub paper_lo: Rgb,
+    /// 墨：正文、次级、辅助、仅禁用。
     pub ink: Rgb,
-    pub ink_soft: Rgb,
-    pub muted: Rgb,
-    pub faint: Rgb,
-    pub border: Rgb,
-    pub border_strong: Rgb,
-    pub accent: Rgb,
-    pub accent_soft: Rgb,
-    pub danger: Rgb,
+    pub ink_2: Rgb,
+    pub ink_3: Rgb,
+    pub ink_4: Rgb,
+    /// 线：发丝描边与分隔线。
+    pub hairline: Rgb,
+    pub rule: Rgb,
+    /// 朱砂：印章、选中态、落点、朱丝栏。
+    pub cinnabar: Rgb,
+    pub cinnabar_hi: Rgb,
+    pub cinnabar_lo: Rgb,
+    pub cinnabar_tint: Rgb,
+    /// 胭脂：只用于破坏性操作。
+    pub rouge: Rgb,
+    /// 石绿：只用于极少数成功状态。
     pub success: Rgb,
     pub shadow: Rgb,
-    pub root_fill: Rgb,
-    pub root_fill_2: Rgb,
-    pub root_text: Rgb,
-    pub on_accent: Rgb,
+    /// 墨印：根节点与主按钮的底色。
+    pub seal: Rgb,
+    pub seal_hi: Rgb,
+    /// 墨印、朱砂、胭脂等深色底上的文字。
+    pub inverse: Rgb,
 }
 
 pub const WARM: Theme = Theme {
-    canvas_top: Rgb::new(250, 244, 232),
-    canvas_bottom: Rgb::new(240, 227, 207),
-    canvas_glow: Rgb::new(255, 250, 242),
-    paper: Rgb::new(255, 253, 248),
-    paper_soft: Rgb::new(255, 251, 243),
-    panel: Rgb::new(255, 252, 246),
-    panel_alt: Rgb::new(245, 238, 227),
-    ink: Rgb::new(45, 39, 34),
-    ink_soft: Rgb::new(104, 90, 76),
-    muted: Rgb::new(121, 105, 90),
-    faint: Rgb::new(184, 168, 148),
-    border: Rgb::new(231, 216, 194),
-    border_strong: Rgb::new(205, 186, 163),
-    accent: Rgb::new(168, 91, 69),
-    accent_soft: Rgb::new(242, 222, 210),
-    danger: Rgb::new(184, 84, 72),
-    success: Rgb::new(111, 148, 128),
-    shadow: Rgb::new(87, 66, 44),
-    root_fill: Rgb::new(47, 41, 36),
-    root_fill_2: Rgb::new(70, 59, 49),
-    root_text: Rgb::new(255, 248, 236),
-    on_accent: Rgb::new(255, 250, 243),
+    desk_top: Rgb::new(223, 209, 187),
+    desk_bottom: Rgb::new(205, 188, 160),
+    desk_light: Rgb::new(246, 240, 230),
+    desk_grain: Rgb::new(104, 82, 56),
+    paper: Rgb::new(251, 249, 244),
+    paper_hi: Rgb::new(255, 255, 255),
+    paper_lo: Rgb::new(241, 236, 225),
+    ink: Rgb::new(28, 25, 22),
+    ink_2: Rgb::new(69, 62, 54),
+    ink_3: Rgb::new(110, 102, 90),
+    ink_4: Rgb::new(154, 145, 132),
+    hairline: Rgb::new(218, 210, 195),
+    rule: Rgb::new(201, 191, 172),
+    cinnabar: Rgb::new(178, 48, 38),
+    cinnabar_hi: Rgb::new(196, 66, 52),
+    cinnabar_lo: Rgb::new(150, 38, 30),
+    cinnabar_tint: Rgb::new(247, 228, 222),
+    rouge: Rgb::new(140, 35, 56),
+    success: Rgb::new(63, 125, 106),
+    shadow: Rgb::new(28, 25, 22),
+    seal: Rgb::new(33, 28, 24),
+    seal_hi: Rgb::new(54, 46, 40),
+    inverse: Rgb::new(251, 249, 244),
 };
 
-/// Eight muted Morandi branch hues, assigned by top-level branch position (stable per folder id).
+/// 八种传统颜料，按一级分支的位置分配。朱砂留给品牌与选中态，不进分类色。
 pub const BRANCHES: [Rgb; 8] = [
-    Rgb::new(185, 111, 91),  // terracotta
-    Rgb::new(193, 154, 91),  // ochre
-    Rgb::new(143, 155, 107), // olive
-    Rgb::new(127, 156, 136), // sage
-    Rgb::new(95, 148, 145),  // teal
-    Rgb::new(120, 151, 179), // dusty blue
-    Rgb::new(154, 129, 159), // plum
-    Rgb::new(169, 111, 131), // rose
+    Rgb::new(162, 90, 46),  // 赭石
+    Rgb::new(179, 134, 42), // 藤黄
+    Rgb::new(112, 126, 60), // 汁绿
+    Rgb::new(63, 125, 106), // 石绿
+    Rgb::new(58, 118, 160), // 石青
+    Rgb::new(54, 64, 102),  // 黛蓝
+    Rgb::new(115, 64, 107), // 紫檀
+    Rgb::new(163, 54, 86),  // 胭脂
+];
+
+pub const PIGMENT_NAMES: [&str; 8] = [
+    "赭石", "藤黄", "汁绿", "石绿", "石青", "黛蓝", "紫檀", "胭脂",
 ];
 
 impl Theme {
@@ -102,29 +119,93 @@ impl Theme {
         BRANCHES[idx % BRANCHES.len()]
     }
 
-    pub fn branch_fill(&self, idx: usize) -> Rgb {
-        self.branch(idx).blend(self.paper, 0.78)
+    /// 笺纸本体永远是纸色；颜料只出现在色条、圆点和连线上。
+    pub fn branch_fill(&self, _idx: usize) -> Rgb {
+        self.paper
     }
 
-    pub fn branch_fill_hover(&self, idx: usize) -> Rgb {
-        self.branch(idx).blend(self.paper, 0.68)
+    pub fn branch_fill_hover(&self, _idx: usize) -> Rgb {
+        self.paper_hi
     }
 
     pub fn branch_line(&self, idx: usize) -> Rgb {
-        self.branch(idx).blend(self.paper, 0.05)
+        self.branch(idx).blend(self.ink, 0.35)
     }
 
     pub fn branch_deep(&self, idx: usize) -> Rgb {
-        self.branch(idx).darken(0.30)
+        self.branch(idx).darken(0.25)
     }
 }
 
-pub const RADIUS_SM: f32 = 8.0;
-pub const RADIUS_MD: f32 = 12.0;
-pub const RADIUS_LG: f32 = 18.0;
-pub const RADIUS_PILL: f32 = 999.0;
+pub mod radius {
+    pub const CARD: f32 = 4.0;
+    pub const FOLDER: f32 = 6.0;
+    pub const CONTROL: f32 = 6.0;
+    pub const MENU: f32 = 8.0;
+    pub const PANEL: f32 = 10.0;
+}
 
 pub const FONT_UI: &str = "Microsoft YaHei UI";
+pub const FONT_DISPLAY: &str = "Woodnote Serif";
+
+/// 黑体阶梯。信息文字不小于 12。
+pub mod type_scale {
+    pub const CAPTION: f32 = 12.0;
+    pub const BODY: f32 = 13.0;
+    pub const TITLE: f32 = 15.0;
+    pub const HEADLINE: f32 = 17.0;
+}
+
+/// 宋体阶梯，只用于固定的品牌字与标题。
+pub mod display_scale {
+    pub const SMALL: f32 = 14.0;
+    pub const MEDIUM: f32 = 18.0;
+    pub const LARGE: f32 = 22.0;
+}
+
+fn linear(channel: u8) -> f32 {
+    let c = channel as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn relative_luminance(c: Rgb) -> f32 {
+    0.2126 * linear(c.0) + 0.7152 * linear(c.1) + 0.0722 * linear(c.2)
+}
+
+/// WCAG 对比度。
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// sRGB 转 CIE L*a*b*（D65），用于判断颜料之间能否区分。
+pub fn lab(c: Rgb) -> (f32, f32, f32) {
+    let r = linear(c.0);
+    let g = linear(c.1);
+    let b = linear(c.2);
+    let f = |t: f32| -> f32 {
+        if t > 0.008856 {
+            t.cbrt()
+        } else {
+            7.787 * t + 16.0 / 116.0
+        }
+    };
+    let x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+    let y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    let z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+    (116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z))
+}
+
+pub fn delta_e(a: Rgb, b: Rgb) -> f32 {
+    let pa = lab(a);
+    let pb = lab(b);
+    ((pa.0 - pb.0).powi(2) + (pa.1 - pb.1).powi(2) + (pa.2 - pb.2).powi(2)).sqrt()
+}
 
 #[cfg(test)]
 mod tests {
@@ -141,16 +222,80 @@ mod tests {
     }
 
     #[test]
-    fn branch_colors_are_all_distinct() {
+    fn text_on_paper_is_readable_and_auxiliary_text_is_not_washed_out() {
         let t = WARM;
+        for (name, color, min) in [
+            ("ink", t.ink, 7.0),
+            ("ink_2", t.ink_2, 7.0),
+            ("ink_3", t.ink_3, 4.5),
+            ("cinnabar", t.cinnabar, 4.5),
+            ("rouge", t.rouge, 4.5),
+        ] {
+            let ratio = contrast(color, t.paper);
+            assert!(ratio >= min, "{name} on paper {ratio:.2} < {min}");
+        }
+        let disabled = contrast(t.ink_4, t.paper);
+        assert!(
+            (2.4..=3.4).contains(&disabled),
+            "ink_4 is for disabled states only: {disabled:.2}"
+        );
+    }
+
+    #[test]
+    fn inverse_text_stays_legible_on_every_dark_fill() {
+        let t = WARM;
+        for (name, fill, min) in [
+            ("seal", t.seal, 7.0),
+            ("ink", t.ink, 7.0),
+            ("cinnabar", t.cinnabar, 4.5),
+            ("rouge", t.rouge, 4.5),
+        ] {
+            let ratio = contrast(t.inverse, fill);
+            assert!(ratio >= min, "inverse on {name} {ratio:.2} < {min}");
+        }
+    }
+
+    #[test]
+    fn paper_slips_separate_from_the_desk_without_turning_dark() {
+        let ratio = contrast(WARM.paper, WARM.desk_bottom);
+        assert!((1.25..=1.9).contains(&ratio), "paper on desk {ratio:.2}");
+    }
+
+    #[test]
+    fn pigments_are_distinct_including_for_red_green_confusion() {
         for i in 0..BRANCHES.len() {
             for j in i + 1..BRANCHES.len() {
-                assert_ne!(
-                    t.branch(i),
-                    t.branch(j),
-                    "branch colours {i} and {j} collide"
+                let (a, b) = (BRANCHES[i], BRANCHES[j]);
+                let de = delta_e(a, b);
+                assert!(
+                    de >= 12.0,
+                    "{} vs {}: dE {de:.1}",
+                    PIGMENT_NAMES[i],
+                    PIGMENT_NAMES[j]
                 );
+                let lightness_gap = (lab(a).0 - lab(b).0).abs();
+                if lightness_gap < 8.0 {
+                    assert!(
+                        de >= 22.0,
+                        "{} vs {} differ too little: dE {de:.1}",
+                        PIGMENT_NAMES[i],
+                        PIGMENT_NAMES[j]
+                    );
+                }
             }
+        }
+    }
+
+    #[test]
+    fn cinnabar_is_not_mistaken_for_a_category_pigment() {
+        for (i, pigment) in BRANCHES.iter().enumerate() {
+            let de = delta_e(WARM.cinnabar, *pigment);
+            let lightness_gap = (lab(WARM.cinnabar).0 - lab(*pigment).0).abs();
+            assert!(
+                de >= 14.0 || lightness_gap >= 10.0,
+                "cinnabar vs {} too close: dE {de:.1}",
+                PIGMENT_NAMES[i]
+            );
         }
     }
 }

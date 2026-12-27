@@ -1,5 +1,8 @@
 #![allow(dead_code)]
+mod chrome;
 mod input;
+mod menu;
+pub use menu::PopupMenu;
 mod render;
 
 use std::collections::HashMap;
@@ -61,8 +64,6 @@ pub enum Action {
     LayoutDirection(CanvasDirection),
     LayoutStyle(CanvasStyle),
     ResetCurrentLayout,
-    GroupingMenu,
-    SetGrouping(GroupingMode),
     LocalGroupsMenu,
     ExportLocalGroups,
     ReadLocalGroups,
@@ -183,7 +184,6 @@ pub struct FrameCacheKey {
     pub preset: CanvasPreset,
     pub layout_menu_open: bool,
     pub grouping: GroupingMode,
-    pub group_menu_open: bool,
     pub scanning: bool,
     pub deep_active: bool,
     pub deep_candidates: usize,
@@ -277,6 +277,8 @@ pub struct WinApp {
     pub branch_slider_rect: UiRect,
     pub node_screen: HashMap<String, (f32, f32, f32, f32)>,
     pub hover_action: Option<Action>,
+    /// Toolbar action under an active button press, drawn until the button is released.
+    pub pressed_action: Option<Action>,
     pub hover_key: Option<String>,
     pub mouse: (f32, f32),
     pub selected: Option<String>,
@@ -307,15 +309,14 @@ pub struct WinApp {
     pub ready_update: Option<ReadyUpdate>,
     pub modal: Option<Modal>,
     pub layout_menu_open: bool,
-    pub group_menu_open: bool,
     pub layout_flyout: Option<CanvasDirection>,
     pub layout_menu_hits: Vec<HitRegion>,
     pub layout_button_rect: UiRect,
-    pub group_menu_hits: Vec<HitRegion>,
-    pub group_button_rect: UiRect,
     pub local_menu_open: bool,
     pub local_menu_hits: Vec<HitRegion>,
     pub local_button_rect: UiRect,
+    /// The single open popup menu, if any.
+    pub menu: Option<PopupMenu>,
     pub local_notice_title: String,
     pub local_notice_lines: Vec<String>,
     pub local_notice_error: bool,
@@ -444,8 +445,8 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         let _ = gdip.load_background(&path);
     }
     let scroll = core.settings.outline_scroll as f32;
-    let search_brush = unsafe { CreateSolidBrush(colorref(WARM.panel_alt)) };
-    let editor_brush = unsafe { CreateSolidBrush(colorref(WARM.panel)) };
+    let search_brush = unsafe { CreateSolidBrush(colorref(WARM.paper_lo)) };
+    let editor_brush = unsafe { CreateSolidBrush(colorref(WARM.paper)) };
     let hfont = unsafe { GetStockObject(DEFAULT_GUI_FONT) };
     let state = Box::new(WinApp {
         core,
@@ -485,6 +486,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         branch_slider_rect: (0.0, 0.0, 0.0, 0.0),
         node_screen: HashMap::new(),
         hover_action: None,
+        pressed_action: None,
         hover_key: None,
         mouse: (-100.0, -100.0),
         selected: None,
@@ -535,15 +537,13 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         ready_update: None,
         modal: None,
         layout_menu_open: false,
-        group_menu_open: false,
         layout_flyout: None,
         layout_menu_hits: Vec::new(),
         layout_button_rect: (0.0, 0.0, 0.0, 0.0),
-        group_menu_hits: Vec::new(),
-        group_button_rect: (0.0, 0.0, 0.0, 0.0),
         local_menu_open: false,
         local_menu_hits: Vec::new(),
         local_button_rect: (0.0, 0.0, 0.0, 0.0),
+        menu: None,
         local_notice_title: String::new(),
         local_notice_lines: Vec::new(),
         local_notice_error: false,
@@ -1176,7 +1176,6 @@ impl WinApp {
         }
         self.modal = Some(Modal::Settings);
         self.layout_menu_open = false;
-        self.group_menu_open = false;
         self.layout_flyout = None;
         self.invalidate();
     }
@@ -1542,8 +1541,8 @@ impl WinApp {
                 LRESULT(0)
             }
             WM_CLOSE => {
+                self.menu = None;
                 self.layout_menu_open = false;
-                self.group_menu_open = false;
                 self.layout_flyout = None;
                 self.modal = Some(Modal::CloseConfirm);
                 self.invalidate();
