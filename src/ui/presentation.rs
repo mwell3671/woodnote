@@ -113,15 +113,13 @@ pub fn top_column_owners(layout: &Layout, columns: &[usize]) -> Vec<Option<usize
 }
 
 fn top_level_indices(layout: &Layout) -> Vec<usize> {
-    let mut out: Vec<usize> = layout
+    layout
         .nodes
         .iter()
         .enumerate()
         .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
         .map(|(i, _)| i)
-        .collect();
-    out.sort_by(|&a, &b| layout.nodes[a].key.cmp(&layout.nodes[b].key));
-    out
+        .collect()
 }
 
 fn rebuild_bounds(layout: &mut Layout) {
@@ -797,5 +795,34 @@ mod tests {
         assert_eq!(RIGHT_TOPS[4] + CARD_H, 642.0);
         assert_eq!(camera(1240.0, 760.0), (0.0, 0.0, 1.0));
         assert_eq!(camera(1400.0, 800.0), (80.0, 20.0, 1.0));
+    }
+    #[test]
+    fn columns_preserve_canonical_hash_last_order() {
+        let mut l = synthetic_count(3, &[]);
+        l.nodes[1].key = "initial:A".into();
+        l.nodes[2].key = "initial:B".into();
+        // Find third top folder node index dynamically to avoid assuming child offsets.
+        let third_top = l
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.depth == 1)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()[2];
+        l.nodes[third_top].key = "initial:#".into();
+        assert!(apply(&mut l, CanvasRender::PaperColumns));
+        let keys: Vec<&str> = l
+            .nodes
+            .iter()
+            .filter(|n| n.depth == 1)
+            .map(|n| n.key.as_str())
+            .collect();
+        assert_eq!(keys[0], "initial:A");
+        assert_eq!(keys[keys.len() - 1], "initial:#");
+        let ordered: Vec<(&str, f32)> = keys
+            .iter()
+            .map(|k| (*k, l.nodes.iter().find(|n| &n.key == k).unwrap().x))
+            .collect();
+        assert!(ordered[0].1 < ordered[1].1 && ordered[1].1 < ordered[2].1);
     }
 }

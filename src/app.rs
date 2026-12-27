@@ -313,6 +313,26 @@ impl App {
                         }
                     }
                 }
+                if let Some(top_ids) = structure_view.children.get(ROOT) {
+                    let col_indices: Vec<usize> = top_ids
+                        .iter()
+                        .filter_map(|fid| l.index.get(fid).copied())
+                        .collect();
+                    let owners = crate::ui::presentation::top_column_owners(&l, &col_indices);
+                    let mut order: Vec<usize> = (0..l.nodes.len()).collect();
+                    order.sort_by_key(|&i| {
+                        (owners[i].map(|c| c + 1).unwrap_or(0), l.nodes[i].depth, i)
+                    });
+                    let mut new_index = std::collections::HashMap::with_capacity(order.len());
+                    let mut new_nodes = Vec::with_capacity(order.len());
+                    for (new_i, old_i) in order.into_iter().enumerate() {
+                        let n = l.nodes[old_i].clone();
+                        new_index.insert(n.key.clone(), new_i);
+                        new_nodes.push(n);
+                    }
+                    l.nodes = new_nodes;
+                    l.index = new_index;
+                }
                 crate::ui::presentation::apply(&mut l, render);
                 l
             }
