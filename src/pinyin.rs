@@ -166,31 +166,27 @@ pub(crate) fn initials_match(name: &str, token: &str) -> Option<PinyinSpan> {
         if letters.len() > segment.len() {
             continue;
         }
-        for start in 0..=segment.len() - letters.len() {
-            let matched = letters
-                .iter()
-                .enumerate()
-                .all(|(offset, &letter)| segment[start + offset].has_initial(letter));
-            if !matched {
-                continue;
-            }
-            let quality = if start == 0 && letters.len() == segment.len() {
-                PinyinQuality::Exact
-            } else if start == 0 {
-                PinyinQuality::Prefix
-            } else {
-                PinyinQuality::Substring
-            };
-            let end_unit = &segment[start + letters.len() - 1];
-            best = better(
-                best,
-                PinyinSpan {
-                    quality,
-                    start: segment[start].byte_start,
-                    end: end_unit.byte_end,
-                },
-            );
+        let matched = letters
+            .iter()
+            .enumerate()
+            .all(|(offset, &letter)| segment[offset].has_initial(letter));
+        if !matched {
+            continue;
         }
+        let quality = if letters.len() == segment.len() {
+            PinyinQuality::Exact
+        } else {
+            PinyinQuality::Prefix
+        };
+        let end_unit = &segment[letters.len() - 1];
+        best = better(
+            best,
+            PinyinSpan {
+                quality,
+                start: segment[0].byte_start,
+                end: end_unit.byte_end,
+            },
+        );
     }
     best
 }

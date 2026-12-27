@@ -642,6 +642,8 @@ mod tests {
             ("wyyy", "网易云音乐", "cat05"),
             ("cq", "重庆公交", "cat01"),
             ("cs", "长沙地铁", "cat01"),
+            ("zy", "知云文献翻译", "cat01"),
+            ("ww", "无畏契约助手", "cat06"),
         ] {
             c.insert_or_replace(searchable(id, name, folder, r"D:\Apps\App.exe"));
         }
