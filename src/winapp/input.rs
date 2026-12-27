@@ -1765,6 +1765,26 @@ impl WinApp {
                 }
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
                     self.selected = Some(key.clone());
+                    if self.core.is_initial_grouping()
+                        && kind == LayoutKind::Folder
+                        && self.core.settings.canvas_render == CanvasRender::Paper
+                        && woodnote::ui::presentation::folio_active(&self.core.layout)
+                        && !self.core.canvas_is_expanded(&key)
+                    {
+                        let children = self.core.active_folders().ordered_children(ROOT);
+                        self.core.canvas_collapsed.clear();
+                        for id in children {
+                            if id != key {
+                                self.core.canvas_collapsed.insert(id);
+                            }
+                        }
+                        self.core.rebuild(true);
+                        let _ = self.core.save_canvas_state();
+                        self.refit_canvas();
+                        self.ensure_timer();
+                        self.invalidate();
+                        return;
+                    }
                     if kind != LayoutKind::Root && !self.core.is_initial_grouping() {
                         self.reset_frame_stats();
                         if self.core.settings.canvas_mode == CanvasMode::Edit
@@ -1869,7 +1889,6 @@ impl WinApp {
                 && self.core.settings.view == ViewMode::Canvas
                 && woodnote::ui::presentation::folio_active(&self.core.layout)
                 && !self.core.canvas_is_expanded(&drag.key)
-                && !self.core.is_initial_grouping()
             {
                 let children = self.core.active_folders().ordered_children(ROOT);
                 let chosen = drag.key.clone();

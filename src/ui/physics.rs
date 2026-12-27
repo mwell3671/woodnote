@@ -200,12 +200,59 @@ impl Jelly {
             .iter()
             .filter(|n| !self.nodes.contains_key(&n.key))
             .count();
+        let window = (SPROUT_WINDOW + (new_count as f32 - 3.0).max(0.0) * 0.0005).min(0.85);
         let stagger = if new_count <= 1 {
             0.0
         } else {
-            (SPROUT_WINDOW / (new_count - 1) as f32).clamp(0.010, 0.040)
+            (window / (new_count - 1) as f32).clamp(0.0005, 0.040)
         };
-        let mut new_order = 0usize;
+        // Interleave newly revealed cards across their top-level branches so every round
+        // emits at most one card from any single parent instead of emptying one branch at a time.
+        let by_key: HashMap<&str, &crate::ui::layout::LayoutNode> =
+            layout.nodes.iter().map(|n| (n.key.as_str(), n)).collect();
+        let branch_of = |n: &crate::ui::layout::LayoutNode| -> String {
+            if n.depth <= 1 {
+                return n.key.clone();
+            }
+            let mut cur = n;
+            for _ in 0..layout.nodes.len() {
+                if cur.depth <= 1 {
+                    return cur.key.clone();
+                }
+                let Some(pk) = cur.parent.as_deref() else {
+                    break;
+                };
+                let Some(p) = by_key.get(pk).copied() else {
+                    break;
+                };
+                cur = p;
+            }
+            n.key.clone()
+        };
+        let mut buckets: Vec<Vec<String>> = Vec::new();
+        let mut bucket_index: HashMap<String, usize> = HashMap::new();
+        for n in &layout.nodes {
+            if self.nodes.contains_key(&n.key) {
+                continue;
+            }
+            let branch = branch_of(n);
+            let slot = *bucket_index.entry(branch).or_insert_with(|| {
+                buckets.push(Vec::new());
+                buckets.len() - 1
+            });
+            buckets[slot].push(n.key.clone());
+        }
+        let max_bucket = buckets.iter().map(Vec::len).max().unwrap_or(0);
+        let mut delay_of: HashMap<&str, f32> = HashMap::new();
+        let mut order_idx = 0usize;
+        for round in 0..max_bucket {
+            for b in &buckets {
+                if let Some(k) = b.get(round) {
+                    delay_of.insert(k.as_str(), order_idx as f32 * stagger);
+                    order_idx += 1;
+                }
+            }
+        }
         for n in &layout.nodes {
             let target = Vec2::new(n.x, n.y);
             if let Some(old) = self.nodes.get(&n.key) {
@@ -250,11 +297,10 @@ impl Jelly {
                     target
                 };
                 let delay = if keep_motion {
-                    new_order as f32 * stagger
+                    delay_of.get(n.key.as_str()).copied().unwrap_or(0.0)
                 } else {
                     0.0
                 };
-                new_order += 1;
                 new_nodes.insert(
                     n.key.clone(),
                     NodeSpring {
@@ -1171,6 +1217,103 @@ mod tests {
             assert!(!n.sprouting);
             assert!((n.pos.x - n.target.x).abs() < 0.1 && (n.pos.y - n.target.y).abs() < 0.1);
         }
+    }
+
+    #[test]
+    fn large_multi_branch_reveal_interleaves_branches_and_bounds_total_delay() {
+        let mut layout = Layout {
+            nodes: Vec::new(),
+            index: HashMap::new(),
+            edges: Vec::new(),
+            min_x: 0.0,
+            max_x: 0.0,
+            min_y: 0.0,
+            max_y: 0.0,
+        };
+        layout.nodes.push(crate::ui::layout::LayoutNode {
+            key: ROOT.to_string(),
+            kind: LayoutKind::Root,
+            x: 500.0,
+            y: 300.0,
+            w: 184.0,
+            h: 72.0,
+            depth: 0,
+            color_idx: 0,
+            parent: None,
+            item_index: None,
+            folder_id: ROOT.to_string(),
+            expanded: true,
+        });
+        for b in 0..8usize {
+            let fid = format!("folder-{b}");
+            layout.nodes.push(crate::ui::layout::LayoutNode {
+                key: fid.clone(),
+                kind: LayoutKind::Folder,
+                x: 80.0 + b as f32 * 110.0,
+                y: 120.0,
+                w: 96.0,
+                h: 40.0,
+                depth: 1,
+                color_idx: b,
+                parent: Some(ROOT.to_string()),
+                item_index: None,
+                folder_id: fid.clone(),
+                expanded: true,
+            });
+            for k in 0..20usize {
+                layout.nodes.push(crate::ui::layout::LayoutNode {
+                    key: format!("{fid}-app-{k:02}"),
+                    kind: LayoutKind::App,
+                    x: 80.0 + b as f32 * 110.0,
+                    y: 180.0 + k as f32 * 18.0,
+                    w: 90.0,
+                    h: 16.0,
+                    depth: 2,
+                    color_idx: b,
+                    parent: Some(fid.clone()),
+                    item_index: Some(b * 20 + k),
+                    folder_id: fid.clone(),
+                    expanded: false,
+                });
+            }
+        }
+        for (i, n) in layout.nodes.iter().enumerate() {
+            layout.index.insert(n.key.clone(), i);
+        }
+        // Old layout has the root and top folders only (no children visible yet).
+        let mut old = layout.clone();
+        old.nodes.retain(|n| n.depth <= 1);
+        old.index = old
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.key.clone(), i))
+            .collect();
+        old.edges.clear();
+        let mut j = Jelly::new(&old);
+        j.sync_layout(&layout, true);
+
+        let first_branch_second = j.nodes["folder-0-app-01"].spawn_delay;
+        let last_branch_first = j.nodes["folder-7-app-00"].spawn_delay;
+        assert!(
+            first_branch_second > last_branch_first,
+            "round-robin should emit one card per branch before repeating a branch"
+        );
+        let max_delay = j
+            .nodes
+            .values()
+            .map(|n| n.spawn_delay)
+            .fold(0.0f32, f32::max);
+        assert!(max_delay <= 0.85, "unbounded emergence delay: {max_delay}");
+        assert!(max_delay > 0.2, "large reveal should still be staggered");
+        for _ in 0..600 {
+            j.step(1.0 / 60.0);
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(!j.is_active());
+        assert!(layout.nodes.iter().all(|n| j.node_visible(&n.key)));
     }
 
     #[test]

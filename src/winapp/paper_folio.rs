@@ -1,6 +1,8 @@
 //! Paper-folio presentation for one expanded branch. Positions come from the real nodes
 //! prepared in `ui::presentation`; Jelly still moves those nodes while dragging.
-use super::paper::{category_kicker, hard_shadow, paper_fill};
+use super::paper::{
+    category_kicker, draw_kicker_text, hard_shadow, paper_fill, rect_visible_in_viewport,
+};
 use super::WinApp;
 use crate::gdi::GdiPlus;
 use woodnote::model::ItemKind;
@@ -47,7 +49,10 @@ fn secondary_text(item: &woodnote::model::AppItem) -> String {
     }
 }
 
-pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32, use_plates: bool) {
+pub(super) fn draw(app: &mut WinApp, w: f32, h: f32, use_plates: bool) {
+    let view_w = w;
+    let view_top = super::CANVAS_CLIP_TOP;
+    let view_bottom = h - super::chrome::STATUS_H;
     let camx = app.core.camera.x;
     let camy = app.core.camera.y;
     let z = app.core.camera.zoom.clamp(0.5, 1.4);
@@ -87,8 +92,14 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32, use_plates: bool) {
     // Branches: deep pigments from the ink seal to every rail, a cinnabar trunk to the folio.
     let n_rails = rails.len();
     for (i, rail) in rails.iter().enumerate() {
-        let (wx, wy) = cur(&rail.key).unwrap_or((rail.x, rail.y));
+        let Some((wx, wy)) = cur(&rail.key) else {
+            continue;
+        };
         let end = (wx, wy + rail.h * 0.5);
+        let esy = end.1 * z + camy;
+        if esy < view_top - 30.0 || esy > view_bottom + 30.0 {
+            continue;
+        }
         let start_t = if n_rails <= 1 {
             0.0
         } else {
@@ -270,11 +281,16 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32, use_plates: bool) {
 
     // Collapsed categories become quiet rail slips on the opposite side.
     for rail in &rails {
-        let (wx, wy) = cur(&rail.key).unwrap_or((rail.x, rail.y));
+        let Some((wx, wy)) = cur(&rail.key) else {
+            continue;
+        };
         let x = wx * z + camx;
         let y = wy * z + camy;
         let w = rail.w * z;
         let h = rail.h * z;
+        if !rect_visible_in_viewport(x, y, w, h, view_w, view_top, view_bottom) {
+            continue;
+        }
         let idx = rail.color_idx.min(9);
         let pigment = WARM.branch(idx);
         let deep = WARM.branch_deep(idx);
@@ -324,29 +340,55 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32, use_plates: bool) {
             1.4 * z,
         );
         let lx = x + 20.0 * z;
-        g.draw_display_text(
-            lx,
-            y + 7.0 * z,
-            w - 96.0 * z,
-            18.0 * z,
-            category_kicker(idx),
-            8.5 * z,
-            deep,
-            255,
-            0,
-        );
-        let title_fs = 16.0 * z;
+        let name = app.core.folder_name(&rail.key).to_string();
+        let kicker = category_kicker(&rail.key, &name);
         let right_pad = 26.0 * z;
         let chev_w = 11.0 * z;
         let content_r = x + w - right_pad;
         let chev_x = content_r - chev_w;
         let count_r = chev_x - 6.0 * z;
-        let title_w = (count_r - 62.0 * z - lx).max(24.0);
-        let name = app.core.folder_name(&rail.key).to_string();
+        let count_w = 62.0 * z;
+        let (title_x, title_y, title_w, title_h, title_fs, badge_fs) = if rail.h < 42.0 {
+            let kw = if kicker.chars().count() <= 2 {
+                26.0 * z
+            } else {
+                92.0 * z
+            };
+            let tx = lx + kw;
+            (
+                tx,
+                y,
+                (count_r - count_w - tx - 4.0 * z).max(20.0),
+                h,
+                (14.0 * z).clamp(11.0, 15.0),
+                (17.0 * z).clamp(13.0, 19.0),
+            )
+        } else {
+            (
+                lx,
+                y + 17.0 * z,
+                (count_r - count_w - lx).max(24.0),
+                29.0 * z,
+                16.0 * z,
+                21.0 * z,
+            )
+        };
+        let kicker_y = if rail.h < 42.0 { y } else { y + 7.0 * z };
+        let kicker_h = if rail.h < 42.0 { h } else { 18.0 * z };
+        draw_kicker_text(
+            g,
+            lx,
+            kicker_y,
+            w - 96.0 * z,
+            kicker_h,
+            &kicker,
+            8.5 * z,
+            deep,
+        );
         app.folder_labels.insert(
             rail.key.clone(),
             super::LabelLayout {
-                x: lx,
+                x: title_x,
                 y,
                 w: title_w,
                 h,
@@ -355,26 +397,17 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32, use_plates: bool) {
         );
         if editing.as_deref() != Some(rail.key.as_str()) {
             g.draw_text_aligned(
-                lx,
-                y + 17.0 * z,
-                title_w,
-                29.0 * z,
-                &name,
-                title_fs,
-                WARM.ink,
-                255,
-                true,
-                0,
+                title_x, title_y, title_w, title_h, &name, title_fs, WARM.ink, 255, true, 0,
             );
         }
         let badge = format!("{}", app.core.view.count_of(&rail.key));
         g.draw_display_text(
-            count_r - 62.0 * z,
+            count_r - count_w,
             y,
-            62.0 * z,
+            count_w,
             h,
             &badge,
-            21.0 * z,
+            badge_fs,
             deep,
             255,
             2,
@@ -477,18 +510,18 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32, use_plates: bool) {
     let cx = fx + 31.8 * z;
     let content_top = fy + 19.8 * z;
     let content_r = fx + fw - 23.8 * z;
-    g.draw_display_text(
+    let title = app.core.folder_name(&folio.key).to_string();
+    let kicker = category_kicker(&folio.key, &title);
+    draw_kicker_text(
+        g,
         cx,
         content_top - 2.0 * z,
         280.0 * z,
         15.0 * z,
-        category_kicker(idx),
+        &kicker,
         9.5 * z,
         deep,
-        255,
-        0,
     );
-    let title = app.core.folder_name(&folio.key).to_string();
     app.folder_labels.insert(
         folio.key.clone(),
         super::LabelLayout {

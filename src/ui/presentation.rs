@@ -33,14 +33,29 @@ pub const DENSE_COLUMN_X: [f32; 10] = [
     32.0, 143.0, 254.0, 365.0, 476.0, 668.0, 779.0, 890.0, 1001.0, 1112.0,
 ];
 
+pub fn dense_column_width(count: usize) -> f32 {
+    if count == 10 {
+        DENSE_COL_W
+    } else if count <= 13 {
+        ((STAGE_W - 64.0 - (count.saturating_sub(1)) as f32 * 12.0) / count.max(1) as f32)
+            .clamp(72.0, 108.0)
+    } else {
+        DENSE_COL_W
+    }
+}
+
 fn dense_column_x(count: usize, index: usize) -> f32 {
+    let w = dense_column_width(count);
     if count == 10 {
         DENSE_COLUMN_X[index]
-    } else if count > 1 {
-        let step = (STAGE_W - 64.0 - DENSE_COL_W) / (count - 1) as f32;
+    } else if count <= 1 {
+        (STAGE_W - w) * 0.5
+    } else if count <= 13 {
+        let step = (STAGE_W - 64.0 - w) / (count - 1) as f32;
         32.0 + index as f32 * step
     } else {
-        32.0
+        // Keep every column readable and centre the strip on the root; wide maps pan sideways.
+        STAGE_W * 0.5 + (index as f32 - (count - 1) as f32 * 0.5) * (w + 12.0) - w * 0.5
     }
 }
 
@@ -48,9 +63,11 @@ fn qualifies(layout: &Layout, view: ViewMode, mode: CanvasMode, preset: CanvasPr
     view == ViewMode::Canvas
         && mode == CanvasMode::Life
         && preset == CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel)
-        && layout.nodes.len() == 11
-        && layout.nodes[0].key == ROOT
-        && layout.nodes[0].kind == LayoutKind::Root
+        && layout
+            .nodes
+            .first()
+            .is_some_and(|r| r.key == ROOT && r.kind == LayoutKind::Root)
+        && layout.nodes.len() > 1
         && layout.nodes.iter().skip(1).all(|n| {
             n.depth == 1
                 && n.kind == LayoutKind::Folder
@@ -99,17 +116,14 @@ fn dense_qualifies(
     if view != ViewMode::Canvas
         || mode != CanvasMode::Life
         || preset != CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel)
-        || layout.nodes[0].kind != LayoutKind::Root
+        || !layout
+            .nodes
+            .first()
+            .is_some_and(|r| r.kind == LayoutKind::Root)
     {
         return false;
     }
-    let columns = layout
-        .nodes
-        .iter()
-        .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
-        .count();
-    (10..=12).contains(&columns)
-        && expanded_top_levels(layout).count() >= 2
+    expanded_top_levels(layout).count() >= 2
         && layout.nodes.iter().any(|n| n.kind == LayoutKind::App)
 }
 
@@ -122,16 +136,66 @@ fn folio_qualifies(
     if view != ViewMode::Canvas
         || mode != CanvasMode::Life
         || preset != CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel)
-        || layout.nodes[0].kind != LayoutKind::Root
+        || !layout
+            .nodes
+            .first()
+            .is_some_and(|r| r.kind == LayoutKind::Root)
     {
         return false;
     }
-    let columns = layout
+    expanded_top_levels(layout).count() == 1
+}
+
+/// For each node, the index (in `columns`) of the top-level folder that owns it.
+pub fn top_column_owners(layout: &Layout, columns: &[usize]) -> Vec<Option<usize>> {
+    let col_by_key: std::collections::HashMap<&str, usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(cpos, &idx)| (layout.nodes[idx].key.as_str(), cpos))
+        .collect();
+    let node_by_key: std::collections::HashMap<&str, usize> = layout
         .nodes
         .iter()
-        .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
-        .count();
-    (10..=12).contains(&columns) && expanded_top_levels(layout).count() == 1
+        .enumerate()
+        .map(|(i, n)| (n.key.as_str(), i))
+        .collect();
+    let mut owners = vec![None; layout.nodes.len()];
+    for (i, n) in layout.nodes.iter().enumerate() {
+        if n.kind != LayoutKind::App && !(n.kind == LayoutKind::Folder && n.depth > 1) {
+            continue;
+        }
+        let mut parent = n.parent.clone().unwrap_or_default();
+        for _ in 0..layout.nodes.len() {
+            if let Some(&cpos) = col_by_key.get(parent.as_str()) {
+                owners[i] = Some(cpos);
+                break;
+            }
+            let Some(&pi) = node_by_key.get(parent.as_str()) else {
+                break;
+            };
+            if layout.nodes[pi].depth == 1 {
+                break;
+            }
+            parent = layout.nodes[pi].parent.clone().unwrap_or_default();
+        }
+    }
+    owners
+}
+
+pub fn rail_slot_rect(rail_count: usize, slot: usize) -> (f32, f32, f32, f32) {
+    if rail_count <= 10 {
+        return (
+            RAIL_X,
+            RAIL_FIRST_Y + slot as f32 * RAIL_STEP,
+            RAIL_W,
+            RAIL_H,
+        );
+    }
+    // A single column keeps every branch line in the clear corridor between the rails
+    // (right edge 398) and the root (left edge 518). Long stacks start at A and pan down.
+    let h = (560.0 / rail_count as f32).clamp(30.0, 52.0);
+    let step = h + 10.0;
+    (RAIL_X, RAIL_FIRST_Y + slot as f32 * step, RAIL_W, h)
 }
 
 fn apply_folio(layout: &mut Layout) {
@@ -147,7 +211,16 @@ fn apply_folio(layout: &mut Layout) {
         .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
         .map(|(i, n)| (i, n.expanded))
         .collect();
-    let mut rail_slot = 0usize;
+    let rail_indices: Vec<usize> = columns
+        .iter()
+        .filter(|(_, expanded)| !*expanded)
+        .map(|(i, _)| *i)
+        .collect();
+    let rail_count = rail_indices.len();
+    let mut rail_slot_of = vec![0usize; layout.nodes.len()];
+    for (slot, idx) in rail_indices.into_iter().enumerate() {
+        rail_slot_of[idx] = slot;
+    }
     for (idx, expanded) in columns {
         if expanded {
             let (x, y, w, h) = FOLIO_RECT;
@@ -156,11 +229,11 @@ fn apply_folio(layout: &mut Layout) {
             layout.nodes[idx].w = w;
             layout.nodes[idx].h = h;
         } else {
-            layout.nodes[idx].x = RAIL_X;
-            layout.nodes[idx].y = RAIL_FIRST_Y + rail_slot as f32 * RAIL_STEP;
-            layout.nodes[idx].w = RAIL_W;
-            layout.nodes[idx].h = RAIL_H;
-            rail_slot += 1;
+            let (x, y, w, h) = rail_slot_rect(rail_count, rail_slot_of[idx]);
+            layout.nodes[idx].x = x;
+            layout.nodes[idx].y = y;
+            layout.nodes[idx].w = w;
+            layout.nodes[idx].h = h;
         }
     }
     let folio_key = layout
@@ -224,11 +297,11 @@ fn apply_folio(layout: &mut Layout) {
 }
 
 fn apply_dense(layout: &mut Layout) {
-    let (rx, ry, rw, rh) = DENSE_ROOT_RECT;
-    layout.nodes[0].x = rx;
-    layout.nodes[0].y = ry;
-    layout.nodes[0].w = rw;
-    layout.nodes[0].h = rh;
+    let count = layout
+        .nodes
+        .iter()
+        .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
+        .count();
     let columns: Vec<(usize, String)> = layout
         .nodes
         .iter()
@@ -236,27 +309,43 @@ fn apply_dense(layout: &mut Layout) {
         .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
         .map(|(i, n)| (i, n.key.clone()))
         .collect();
+    let col_indices: Vec<usize> = columns.iter().map(|(i, _)| *i).collect();
+    let owners = top_column_owners(layout, &col_indices);
+    let col_w = dense_column_width(count);
+    let dx = if count == 10 {
+        DENSE_SLIP_DX
+    } else {
+        (col_w * 0.055).max(4.0)
+    };
+    let slip_w = if count == 10 {
+        DENSE_SLIP_W
+    } else {
+        (col_w - dx * 2.0).max(8.0)
+    };
+    let col_xs: Vec<f32> = (0..count)
+        .map(|order| dense_column_x(count, order))
+        .collect();
+
+    let (rx, ry, rw, rh) = DENSE_ROOT_RECT;
+    layout.nodes[0].x = rx;
+    layout.nodes[0].y = ry;
+    layout.nodes[0].w = rw;
+    layout.nodes[0].h = rh;
     for (order, (idx, _)) in columns.iter().enumerate() {
-        layout.nodes[*idx].x = dense_column_x(columns.len(), order);
+        layout.nodes[*idx].x = col_xs[order];
         layout.nodes[*idx].y = DENSE_COL_TOP;
-        layout.nodes[*idx].w = DENSE_COL_W;
+        layout.nodes[*idx].w = col_w;
         layout.nodes[*idx].h = DENSE_HEAD_H;
     }
     // Flatten nested folders into their top-level column. The structural folder node keeps a
     // zero-area anchor so Jelly can still carry its children, but it paints no card of its own.
-    let mut row = vec![0usize; columns.len()];
-    let top_keys: std::collections::HashMap<&str, usize> = columns
-        .iter()
-        .enumerate()
-        .map(|(i, (_, k))| (k.as_str(), i))
-        .collect();
+    let mut row = vec![0usize; count];
     for i in 0..layout.nodes.len() {
-        let node = &layout.nodes[i];
-        if node.kind == LayoutKind::Folder && node.depth > 1 {
-            let parent = node.parent.clone().unwrap_or_default();
-            let col = top_keys.get(parent.as_str()).copied().unwrap_or(0);
-            layout.nodes[i].x = dense_column_x(columns.len(), col) + DENSE_COL_W * 0.5;
-            layout.nodes[i].y = DENSE_COL_TOP + DENSE_HEAD_H * 0.5;
+        if layout.nodes[i].kind == LayoutKind::Folder && layout.nodes[i].depth > 1 {
+            if let Some(col) = owners[i] {
+                layout.nodes[i].x = col_xs[col] + col_w * 0.5;
+                layout.nodes[i].y = DENSE_COL_TOP + DENSE_HEAD_H * 0.5;
+            }
             layout.nodes[i].w = 0.0;
             layout.nodes[i].h = 0.0;
         }
@@ -265,24 +354,16 @@ fn apply_dense(layout: &mut Layout) {
         if layout.nodes[i].kind != LayoutKind::App {
             continue;
         }
-        let mut parent = layout.nodes[i].parent.clone().unwrap_or_default();
-        let mut top = None;
-        for _ in 0..layout.nodes.len() {
-            if let Some(&col) = top_keys.get(parent.as_str()) {
-                top = Some(col);
-                break;
-            }
-            let Some(p) = layout.nodes.iter().find(|n| n.key == parent) else {
-                break;
-            };
-            parent = p.parent.clone().unwrap_or_default();
-        }
-        let Some(col) = top else { continue };
+        let Some(col) = owners[i] else {
+            layout.nodes[i].w = 0.0;
+            layout.nodes[i].h = 0.0;
+            continue;
+        };
         let slot = row[col];
         row[col] += 1;
-        layout.nodes[i].x = dense_column_x(columns.len(), col) + DENSE_SLIP_DX;
+        layout.nodes[i].x = col_xs[col] + dx;
         layout.nodes[i].y = DENSE_FIRST_SLIP_Y + slot as f32 * (DENSE_SLIP_H + DENSE_SLIP_GAP);
-        layout.nodes[i].w = DENSE_SLIP_W;
+        layout.nodes[i].w = slip_w;
         layout.nodes[i].h = DENSE_SLIP_H;
     }
     for edge in &mut layout.edges {
@@ -321,16 +402,84 @@ pub fn apply(
     layout.nodes[0].y = y;
     layout.nodes[0].w = w;
     layout.nodes[0].h = h;
-    for (i, node) in layout.nodes.iter_mut().skip(1).enumerate() {
-        let (x, y) = if i < 5 {
-            (LEFT_X, LEFT_TOPS[i])
-        } else {
-            (RIGHT_X, RIGHT_TOPS[i - 5])
+    let top_indices: Vec<usize> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(i, _)| i)
+        .collect();
+    if top_indices.len() == 10 {
+        for (i, &idx) in top_indices.iter().enumerate() {
+            let (x, y) = if i < 5 {
+                (LEFT_X, LEFT_TOPS[i])
+            } else {
+                (RIGHT_X, RIGHT_TOPS[i - 5])
+            };
+            layout.nodes[idx].x = x;
+            layout.nodes[idx].y = y;
+            layout.nodes[idx].w = CARD_W;
+            layout.nodes[idx].h = CARD_H;
+        }
+    } else {
+        // Tree order (A→# for initials, folder order for categories) stays consistent across
+        // overview, folio rails and dense columns so switching views never reshuffles groups.
+        let place_wing = |indices: &[usize],
+                          x_pos: f32,
+                          card_w: f32,
+                          max_h: f32,
+                          nodes: &mut Vec<crate::ui::layout::LayoutNode>| {
+            let k = indices.len();
+            if k == 0 {
+                return;
+            }
+            let span = 588.0f32;
+            let ch = (span / k as f32 - 10.0).clamp(30.0, max_h);
+            let step = if k > 1 {
+                (span - ch) / (k - 1) as f32
+            } else {
+                0.0
+            };
+            let stack = (k - 1) as f32 * step + ch;
+            let first_y = 116.0 + (span - stack).max(0.0) * 0.5;
+            for (row, &ni) in indices.iter().enumerate() {
+                nodes[ni].x = x_pos;
+                nodes[ni].y = first_y + row as f32 * step;
+                nodes[ni].w = card_w;
+                nodes[ni].h = ch;
+            }
         };
-        node.x = x;
-        node.y = y;
-        node.w = CARD_W;
-        node.h = CARD_H;
+        let n = top_indices.len();
+        if n <= 20 {
+            let left_n = n.div_ceil(2);
+            place_wing(
+                &top_indices[..left_n],
+                LEFT_X,
+                CARD_W,
+                CARD_H,
+                &mut layout.nodes,
+            );
+            place_wing(
+                &top_indices[left_n..],
+                STAGE_W - LEFT_X - CARD_W,
+                CARD_W,
+                CARD_H,
+                &mut layout.nodes,
+            );
+        } else {
+            let xs = [32.0, 273.0, 740.0, 981.0];
+            for (g, &x_pos) in xs.iter().enumerate() {
+                let start = g * n / 4;
+                let end = (g + 1) * n / 4;
+                place_wing(
+                    &top_indices[start..end],
+                    x_pos,
+                    227.0,
+                    60.0,
+                    &mut layout.nodes,
+                );
+            }
+        }
     }
     for edge in &mut layout.edges {
         edge.route.clear();
@@ -687,6 +836,176 @@ mod tests {
         let outer_right = RIGHT_X;
         assert_eq!(ROOT_RECT.0 - outer_left, 126.0);
         assert_eq!(outer_right - (ROOT_RECT.0 + ROOT_RECT.2), 126.0);
+    }
+
+    fn synthetic_top_level(count: usize, expanded: Option<usize>, apps_per: usize) -> Layout {
+        let mut nodes = vec![crate::ui::layout::LayoutNode {
+            key: ROOT.to_string(),
+            kind: LayoutKind::Root,
+            x: 518.0,
+            y: 300.0,
+            w: 184.0,
+            h: 72.0,
+            depth: 0,
+            color_idx: 0,
+            parent: None,
+            item_index: None,
+            folder_id: ROOT.to_string(),
+            expanded: true,
+        }];
+        let mut edges = Vec::new();
+        let mut item_serial = 0usize;
+        for i in 0..count {
+            let fid = format!("f{i:02}");
+            let open = expanded == Some(i);
+            nodes.push(crate::ui::layout::LayoutNode {
+                key: fid.clone(),
+                kind: LayoutKind::Folder,
+                x: 100.0 + (i % 6) as f32 * 170.0,
+                y: 120.0 + (i / 6) as f32 * 95.0,
+                w: 228.0,
+                h: 52.0,
+                depth: 1,
+                color_idx: i % 10,
+                parent: Some(ROOT.to_string()),
+                item_index: None,
+                folder_id: fid.clone(),
+                expanded: open,
+            });
+            edges.push(crate::ui::layout::LayoutEdge {
+                from: ROOT.to_string(),
+                to: fid.clone(),
+                color_idx: i % 10,
+                depth: 1,
+                route: Vec::new(),
+            });
+            if apps_per > 0 {
+                for k in 0..apps_per {
+                    let key = format!("{fid}-a{k}");
+                    nodes.push(crate::ui::layout::LayoutNode {
+                        key: key.clone(),
+                        kind: LayoutKind::App,
+                        x: 120.0 + (k % 5) as f32 * 40.0,
+                        y: 180.0 + (i % 4) as f32 * 90.0 + (k / 5) as f32 * 20.0,
+                        w: 120.0,
+                        h: 30.0,
+                        depth: 2,
+                        color_idx: i % 10,
+                        parent: Some(fid.clone()),
+                        item_index: Some(item_serial),
+                        folder_id: fid.clone(),
+                        expanded: false,
+                    });
+                    edges.push(crate::ui::layout::LayoutEdge {
+                        from: fid.clone(),
+                        to: key,
+                        color_idx: i % 10,
+                        depth: 2,
+                        route: Vec::new(),
+                    });
+                    item_serial += 1;
+                }
+            }
+        }
+        let index = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.key.clone(), i))
+            .collect();
+        let mut layout = Layout {
+            nodes,
+            index,
+            edges,
+            min_x: 0.0,
+            max_x: 0.0,
+            min_y: 0.0,
+            max_y: 0.0,
+        };
+        rebuild_bounds(&mut layout);
+        layout
+    }
+
+    fn assert_pairwise_disjoint(layout: &Layout) {
+        let visible: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.w > 0.0 && n.h > 0.0)
+            .collect();
+        for (i, a) in visible.iter().enumerate() {
+            for b in visible.iter().skip(i + 1) {
+                let overlap =
+                    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                assert!(!overlap, "overlap: {} / {}", a.key, b.key);
+            }
+        }
+    }
+
+    #[test]
+    fn paper_overview_folio_and_dense_adapt_to_many_or_few_categories() {
+        for count in [2usize, 7, 11, 16, 27, 30] {
+            let mut layout = synthetic_top_level(count, None, 0);
+            assert!(present_dense(&mut layout), "overview count {count}");
+            assert_pairwise_disjoint(&layout);
+            assert_eq!(layout.nodes[0].w, ROOT_RECT.2);
+
+            let mut folio = synthetic_top_level(count, Some(count / 2), 12);
+            assert!(present_dense(&mut folio), "folio count {count}");
+            assert!(folio_active(&folio));
+            let vis: Vec<_> = folio
+                .nodes
+                .iter()
+                .filter(|n| n.w > 0.0 && n.h > 0.0)
+                .collect();
+            for (i, a) in vis.iter().enumerate() {
+                for b in vis.iter().skip(i + 1) {
+                    if (a.kind == LayoutKind::Folder && a.expanded)
+                        || (b.kind == LayoutKind::Folder && b.expanded)
+                    {
+                        continue;
+                    }
+                    let overlap =
+                        a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                    assert!(!overlap, "folio overlap: {} / {}", a.key, b.key);
+                }
+            }
+            // Every rail sits left of the root with its branch corridor clear of other cards.
+            for n in folio
+                .nodes
+                .iter()
+                .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1 && !n.expanded)
+            {
+                assert!(
+                    n.x + n.w <= ROOT_RECT.0 - 20.0,
+                    "rail too close to root: {n:?}"
+                );
+                assert!(n.h >= 29.0);
+            }
+
+            let mut dense = synthetic_top_level(count, None, 5);
+            let mut ordinal = 0usize;
+            for n in &mut dense.nodes {
+                if n.depth == 1 {
+                    n.expanded = ordinal < 2 || (count > 4 && ordinal.is_multiple_of(3));
+                    ordinal += 1;
+                }
+            }
+            assert!(present_dense(&mut dense), "dense count {count}");
+            assert!(dense_active(&dense), "dense_active count {count}");
+            assert_pairwise_disjoint(&dense);
+            let mut cols: Vec<_> = dense
+                .nodes
+                .iter()
+                .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
+                .collect();
+            cols.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+            for pair in cols.windows(2) {
+                let gap = pair[1].x - (pair[0].x + pair[0].w);
+                assert!(
+                    gap >= 10.0,
+                    "dense columns too close: gap {gap} for count {count}"
+                );
+            }
+        }
     }
 
     #[test]

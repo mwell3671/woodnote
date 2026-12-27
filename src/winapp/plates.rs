@@ -296,6 +296,24 @@ mod tests {
     }
 
     #[test]
+    fn category_kicker_matches_real_folder_identity() {
+        use super::super::paper::category_kicker;
+        assert_eq!(
+            category_kicker("cat01", "办公与学习"),
+            "01 / OFFICE & STUDY"
+        );
+        assert_eq!(category_kicker("inbox", "待分类"), "10 / UNFILED");
+        assert_eq!(category_kicker("initial:A", "A"), "A");
+        assert_eq!(category_kicker("initial:#", "#"), "#");
+        assert_eq!(category_kicker("custom-99", "我的装机工具"), "我的装机工具");
+        assert_eq!(
+            category_kicker("installed_only", "仅安装记录"),
+            "仅安装记录"
+        );
+        assert_eq!(category_kicker("pending_review", "待确认"), "待确认");
+    }
+
+    #[test]
     fn dense_viewport_culling_respects_toolbar_and_status_bounds() {
         use super::super::paper::rect_visible_in_viewport;
         assert!(rect_visible_in_viewport(

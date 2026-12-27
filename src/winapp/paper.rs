@@ -40,18 +40,44 @@ pub(super) fn outline_metrics(
         .collect()
 }
 
-pub(super) fn category_kicker(idx: usize) -> &'static str {
-    match idx % 10 {
-        0 => "01 / OFFICE & STUDY",
-        1 => "02 / DEV & DATA",
-        2 => "03 / DESIGN & CRAFT",
-        3 => "04 / NETWORK & TALK",
-        4 => "05 / SOUND & SCREEN",
-        5 => "06 / GAMES & STORES",
-        6 => "07 / SYSTEM TOOLS",
-        7 => "08 / SAFE & SOUND",
-        8 => "09 / BUILT-IN",
-        _ => "10 / UNFILED",
+pub(super) fn category_kicker(folder_id: &str, name: &str) -> String {
+    match folder_id {
+        "cat01" => "01 / OFFICE & STUDY".into(),
+        "cat02" => "02 / DEV & DATA".into(),
+        "cat03" => "03 / DESIGN & CRAFT".into(),
+        "cat04" => "04 / NETWORK & TALK".into(),
+        "cat05" => "05 / SOUND & SCREEN".into(),
+        "cat06" => "06 / GAMES & STORES".into(),
+        "cat07" => "07 / SYSTEM TOOLS".into(),
+        "cat08" => "08 / SAFE & SOUND".into(),
+        "cat09" => "09 / BUILT-IN".into(),
+        woodnote::folders::F_INBOX => "10 / UNFILED".into(),
+        id if id.starts_with(woodnote::grouping::LETTER_PREFIX) => {
+            id[woodnote::grouping::LETTER_PREFIX.len()..].to_string()
+        }
+        _ => name.trim().to_string(),
+    }
+}
+
+pub(super) fn draw_kicker_text(
+    g: &mut GdiPlus,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    text: &str,
+    size: f32,
+    color: Rgb,
+) {
+    let size = if text.chars().count() <= 2 {
+        size * 1.2
+    } else {
+        size
+    };
+    if text.is_ascii() {
+        g.draw_display_text(x, y, w, h, text, size, color, 255, 0);
+    } else {
+        g.draw_text_aligned(x, y, w, h, text, size, color, 255, false, 0);
     }
 }
 
@@ -1590,7 +1616,9 @@ impl WinApp {
                         continue;
                     }
                 }
-                let use_jelly_curve = jelly_active && (dragging.is_none() || related);
+                // Layout transitions draw clean chord curves directly to live endpoints;
+                // soft particle chains are reserved for active direct-manipulation drags.
+                let use_jelly_curve = jelly_active && dragging.is_some();
                 if use_jelly_curve {
                     if let Some(j) = jelly_ref {
                         j.edge_points_into(i, &mut world_pts);
@@ -2062,6 +2090,19 @@ impl WinApp {
                                 (sy + 19.0 * z, 15.0 * z),
                                 (sy + 33.0 * z, 32.0 * z),
                             )
+                        } else if sh < 60.0 {
+                            let fs = (sh * 0.34).clamp(10.5, 14.5);
+                            let kfs = (sh * 0.22).clamp(6.5, 9.0);
+                            let cf = (sh * 0.52).clamp(13.0, 20.0);
+                            (
+                                16.0 * z,
+                                16.0 * z,
+                                fs,
+                                kfs,
+                                cf,
+                                (sy + sh * 0.06, sh * 0.32),
+                                (sy + sh * 0.38, sh * 0.58),
+                            )
                         } else {
                             // Existing fan cards are 228×52 in world space (not the 336×82 overview
                             // slips); fit both text tiers inside that height instead of letting the
@@ -2093,17 +2134,8 @@ impl WinApp {
                         let count_r = chev_x - 7.0 * z;
                         let name = self.core.folder_name(&n.key).to_string();
                         let lw = (count_r - count_w - lx).max(24.0);
-                        g.draw_display_text(
-                            lx,
-                            k_rect.0,
-                            lw,
-                            k_rect.1,
-                            category_kicker(idx),
-                            kfs,
-                            deep,
-                            255,
-                            0,
-                        );
+                        let kicker = category_kicker(&n.key, &name);
+                        draw_kicker_text(g, lx, k_rect.0, lw, k_rect.1, &kicker, kfs, deep);
                         self.folder_labels.insert(
                             n.key.clone(),
                             super::LabelLayout {
@@ -2495,18 +2527,13 @@ impl WinApp {
             .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
             .map(|(i, _)| i)
             .collect();
+        let owners = pres::top_column_owners(layout, &columns);
         let mut col_app_counts = vec![0usize; columns.len()];
-        let mut app_owner = vec![usize::MAX; layout.nodes.len()];
         for (ni, n) in layout.nodes.iter().enumerate() {
-            if n.kind != LayoutKind::App {
-                continue;
-            }
-            if let Some(cpos) = columns
-                .iter()
-                .position(|&ci| (n.x - (layout.nodes[ci].x + pres::DENSE_SLIP_DX)).abs() < 0.01)
-            {
-                app_owner[ni] = cpos;
-                col_app_counts[cpos] += 1;
+            if n.kind == LayoutKind::App && n.w > 0.0 && n.h > 0.0 {
+                if let Some(cpos) = owners[ni] {
+                    col_app_counts[cpos] += 1;
+                }
             }
         }
         let g = &mut self.gdip;
@@ -2527,7 +2554,10 @@ impl WinApp {
         // the selected branch, tiny dots resting on each paper column's top lip.
         for &ci in &columns {
             let col = &layout.nodes[ci];
-            let cx = col.x + pres::DENSE_COL_W * 0.5;
+            let Some((wx, wy)) = cur(&col.key) else {
+                continue;
+            };
+            let cx = wx + col.w * 0.5;
             let sel = selected.as_deref() == Some(col.key.as_str());
             let color = if sel {
                 CINNABAR
@@ -2546,15 +2576,15 @@ impl WinApp {
                 [
                     scr((cx, 180.0)),
                     scr((cx, 180.0)),
-                    scr((cx, col.y)),
-                    scr((cx, col.y)),
+                    scr((cx, wy)),
+                    scr((cx, wy)),
                 ]
             } else {
                 [
                     scr((start_x, 170.0)),
                     scr((start_x + (cx - start_x) * 0.30, 150.0)),
                     scr((start_x + (cx - start_x) * 0.72, 150.0)),
-                    scr((cx, col.y)),
+                    scr((cx, wy)),
                 ]
             };
             let minx = pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
@@ -2743,10 +2773,12 @@ impl WinApp {
         // Columns and headers. Each paper column hosts the real app nodes beneath its header.
         for (cpos, &ci) in columns.iter().enumerate() {
             let col = &layout.nodes[ci];
-            let (wx, wy) = cur(&col.key).unwrap_or((col.x, col.y));
+            let Some((wx, wy)) = cur(&col.key) else {
+                continue;
+            };
             let cx = wx * z + camx;
             let cy = wy * z + camy;
-            let cw = pres::DENSE_COL_W * z;
+            let cw = col.w * z;
             let apps = col_app_counts[cpos];
             let gaps = apps.saturating_sub(1) as f32;
             let ch = (pres::DENSE_HEAD_H
@@ -2862,7 +2894,7 @@ impl WinApp {
         let slip_text = Rgb::new(42, 35, 29);
         let mut slips = 0u64;
         for (ni, n) in layout.nodes.iter().enumerate() {
-            if n.kind != LayoutKind::App {
+            if n.kind != LayoutKind::App || n.w <= 0.0 || n.h <= 0.0 {
                 continue;
             }
             let Some((wx, wy)) = cur(&n.key) else {
@@ -2875,10 +2907,9 @@ impl WinApp {
             if !rect_visible_in_viewport(ax, ay, aw, ah, w, view_top, view_bottom) {
                 continue;
             }
-            let cpos = app_owner[ni];
-            if cpos == usize::MAX {
+            let Some(cpos) = owners[ni] else {
                 continue;
-            }
+            };
             let col = &layout.nodes[columns[cpos]];
             let col_selected = selected.as_deref() == Some(col.key.as_str());
             let app_selected = selected.as_deref() == Some(n.key.as_str());
