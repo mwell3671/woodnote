@@ -98,10 +98,20 @@ impl App {
         let mut catalog = Catalog::load_or_default(&paths.catalog)?;
         let mut settings = Settings::load(&paths.settings).unwrap_or_default();
         if settings.auto_classify_rev < AUTO_CLASSIFY_REV {
-            let changed = crate::classify::classify_unplaced(&mut catalog, &folders);
-            if changed == 0 || catalog.save(&paths.catalog).is_ok() {
-                settings.auto_classify_rev = AUTO_CLASSIFY_REV;
-                let _ = settings.save(&paths.settings);
+            let backup = paths.dir.join("catalog.tsv.before_autoclassify_v2.bak");
+            let backup_ready = if !paths.catalog.exists() {
+                true
+            } else if backup.exists() {
+                backup.is_file()
+            } else {
+                std::fs::copy(&paths.catalog, &backup).is_ok()
+            };
+            if backup_ready {
+                let changed = crate::classify::classify_unplaced(&mut catalog, &folders);
+                if changed == 0 || catalog.save(&paths.catalog).is_ok() {
+                    settings.auto_classify_rev = AUTO_CLASSIFY_REV;
+                    let _ = settings.save(&paths.settings);
+                }
             }
         }
         let canvas_collapsed = load_canvas_collapsed(&paths.canvas_state, &folders);
@@ -2405,6 +2415,81 @@ mod tests {
             assert_eq!(app.camera.x, 37.0);
             assert_eq!(app.camera.y, -12.0);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_migration_backs_up_original_and_only_moves_unprotected_inbox_rows() {
+        let dir = tmpdir("migration_v2");
+        let mut app = App::load(&dir).unwrap();
+        let row = |id: &str, name: &str, folder: &str, target: &str| {
+            let mut it = sample(id, name, folder);
+            it.pinned = false;
+            it.target = target.into();
+            it
+        };
+        app.catalog
+            .insert_or_replace(row("auto-wx", "微信", F_INBOX, r"C:\Tencent\Weixin\Weixin.exe"));
+        app.catalog
+            .insert_or_replace(row("auto-chatgpt", "ChatGPT", F_INBOX, "OpenAI.Codex_2p2nqsd0c76g0!App"));
+        app.catalog
+            .insert_or_replace(row("old-wrong", "Adobe Photoshop 2025", "cat01", r"C:\Adobe\Photoshop.exe"));
+        app.catalog
+            .insert_or_replace(row("old-wallpaper", "Wallpaper Engine", "cat06", "steam://rungameid/431960"));
+        app.catalog
+            .insert_or_replace(row("pinned-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin2.exe"));
+        app.catalog.get_mut("pinned-inbox").unwrap().pinned = true;
+        app.catalog
+            .insert_or_replace(row("locked-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin3.exe"));
+        app.catalog.get_mut("locked-inbox").unwrap().folder_locked = true;
+        app.catalog
+            .insert_or_replace(row("noted-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin4.exe"));
+        app.catalog.get_mut("noted-inbox").unwrap().notes = "手动备注".into();
+        let mut other = row("other-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin5");
+        other.kind = ItemKind::Other;
+        app.catalog.insert_or_replace(other);
+        app.catalog
+            .insert_or_replace(row("dormant-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin6.exe"));
+        app.catalog.get_mut("dormant-inbox").unwrap().status = "dormant".into();
+        app.catalog
+            .insert_or_replace(row("deep-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin7.exe"));
+        app.catalog.get_mut("deep-inbox").unwrap().status = "deep_unclaimed".into();
+        app.catalog.insert_or_replace({
+            let mut it = row("old-wallpaper", "Wallpaper Engine", "cat06", "steam://rungameid/431960");
+            it.kind = ItemKind::Steam;
+            it
+        });
+        app.save_catalog().unwrap();
+        let mut old_settings = app.settings.clone();
+        old_settings.auto_classify_rev = 1;
+        old_settings.save(&app.paths.settings).unwrap();
+        let original_bytes = std::fs::read(&app.paths.catalog).unwrap();
+        let backup = dir.join("catalog.tsv.before_autoclassify_v2.bak");
+        assert!(!backup.exists());
+
+        let migrated = App::load(&dir).unwrap();
+        assert_eq!(migrated.settings.auto_classify_rev, 2);
+        assert_eq!(std::fs::read(&backup).unwrap(), original_bytes);
+        assert_eq!(migrated.catalog.get("auto-wx").unwrap().folder_id, "cat04");
+        assert_eq!(migrated.catalog.get("auto-chatgpt").unwrap().folder_id, "cat01");
+        assert_eq!(migrated.catalog.get("old-wrong").unwrap().folder_id, "cat01");
+        assert_eq!(migrated.catalog.get("old-wallpaper").unwrap().folder_id, "cat06");
+        for id in [
+            "pinned-inbox",
+            "locked-inbox",
+            "noted-inbox",
+            "other-inbox",
+            "dormant-inbox",
+            "deep-inbox",
+        ] {
+            assert_eq!(migrated.catalog.get(id).unwrap().folder_id, F_INBOX, "{id}");
+        }
+        let migrated_bytes = std::fs::read(&app.paths.catalog).unwrap();
+        assert_ne!(migrated_bytes, original_bytes);
+        let again = App::load(&dir).unwrap();
+        assert_eq!(again.settings.auto_classify_rev, 2);
+        assert_eq!(std::fs::read(&backup).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&app.paths.catalog).unwrap(), migrated_bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

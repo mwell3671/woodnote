@@ -242,7 +242,7 @@ pub struct Settings {
 }
 
 pub const CANVAS_LAYOUT_REV: u32 = 3;
-pub const AUTO_CLASSIFY_REV: u32 = 1;
+pub const AUTO_CLASSIFY_REV: u32 = 2;
 
 impl Default for Settings {
     fn default() -> Self {

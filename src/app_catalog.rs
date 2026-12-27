@@ -29,6 +29,7 @@ const BY_NAME: &[(&str, &[&str])] = &[
         "cat02",
         &[
             "application verifier",
+            "antigravity",
             "dsh-blackout",
             "deepseek harness",
             "gpuview",
@@ -136,6 +137,8 @@ const BY_NAME: &[(&str, &[&str])] = &[
         "cat09",
         &[
             "iscsi 发起程序",
+            "入门",
+            "单击以执行",
             "microsoft family 家庭安全",
             "microsoft family",
             "odbc 数据源 32 位",
@@ -170,6 +173,7 @@ const BY_EXE: &[(&str, &[&str])] = &[
         "cat02",
         &[
             "appverif",
+            "antigravity",
             "deepseek harness",
             "gpuview",
             "idle",
@@ -208,7 +212,6 @@ const BY_EXE: &[(&str, &[&str])] = &[
             "gamebar",
             "xboxgamingoverlay",
             "paradox launcher",
-            "bootstrapper-v2",
             "fevergameslauncher",
             "pvzhe-launcher",
         ],
@@ -256,7 +259,7 @@ const BY_AUMID: &[(&str, &[&str])] = &[
             "microsoft.zunevideo_",
             "microsoft.windowssoundrecorder_",
             "microsoft.windowscamera_",
-            "microsoft.oneDrive.photos_",
+            "microsoft.onedrive.photos_",
         ],
     ),
     (
@@ -288,12 +291,17 @@ const BY_AUMID: &[(&str, &[&str])] = &[
             "microsoftcorporationii.quickassist_",
             "microsoft.windows.explorer",
             "microsoft.windows.shell.rundialog",
+            "microsoftwindows.client.cbs_cw5n1h2txyewy!webexperiencehost",
+            "microsoftwindows.client.coreai_cw5n1h2txyewy!clicktodoapp",
         ],
     ),
 ];
 
 /// Steam also distributes applications that are not games.
-const BY_STEAM_APPID: &[(&str, &[&str])] = &[("cat05", &["1905180"])];
+const BY_STEAM_APPID: &[(&str, &[&str])] = &[
+    ("cat05", &["1905180"]),
+    ("cat07", &["431960"]),
+];
 
 fn normalize(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -320,12 +328,12 @@ fn name_matches(name: &str, alias: &str) -> bool {
     if name == alias {
         return true;
     }
-    if alias.is_ascii() {
+    if alias.is_ascii() || alias.chars().count() < 4 {
         return name
             .strip_prefix(&alias)
             .is_some_and(|rest| rest.starts_with(' '));
     }
-    alias.chars().count() >= 4 && name.starts_with(&alias)
+    name.starts_with(&alias)
 }
 
 fn exe_matches(item: &AppItem, alias: &str) -> bool {
@@ -362,4 +370,115 @@ pub(crate) fn lookup(item: &AppItem) -> Option<&'static str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ItemKind;
+
+    fn item(kind: ItemKind, name: &str, target: &str, publisher: &str) -> AppItem {
+        AppItem {
+            id: format!("test:{name}"),
+            kind,
+            name: name.into(),
+            folder_id: String::new(),
+            target: target.into(),
+            args: String::new(),
+            notes: String::new(),
+            hidden: false,
+            pinned: false,
+            folder_locked: false,
+            status: "normal".into(),
+            version: String::new(),
+            publisher: publisher.into(),
+            source: "test".into(),
+        }
+    }
+
+    #[test]
+    fn aumid_prefixes_are_lowercase_and_photo_family_matches() {
+        for (category, prefixes) in BY_AUMID {
+            for prefix in *prefixes {
+                assert_eq!(
+                    *prefix,
+                    prefix.to_ascii_lowercase(),
+                    "{category} AUMID prefix must be lowercase"
+                );
+            }
+        }
+        let photo = item(
+            ItemKind::StoreApp,
+            "照片 1.0",
+            "Microsoft.OneDrive.Photos_8wekyb3d8bbwe!OneDrive.App",
+            "",
+        );
+        assert_eq!(lookup(&photo), Some("cat05"));
+    }
+
+    #[test]
+    fn short_chinese_aliases_accept_space_version_but_not_glued_words() {
+        let mubu = item(
+            ItemKind::Exe,
+            "幕布 5.0.2",
+            r"D:\幕布\Mubu\Mubu.exe",
+            "mubu.com",
+        );
+        assert_eq!(lookup(&mubu), Some("cat01"));
+        let recovery = item(
+            ItemKind::Exe,
+            "照片恢复工具",
+            r"D:\Apps\recover.exe",
+            "",
+        );
+        assert_eq!(lookup(&recovery), None);
+        let runtime = item(ItemKind::Exe, "运行库修复", r"D:\Apps\fix.exe", "");
+        assert_eq!(lookup(&runtime), None);
+    }
+
+    #[test]
+    fn curated_entries_cover_new_apps_and_windows_components() {
+        let antigravity = item(
+            ItemKind::Exe,
+            "Antigravity",
+            r"C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe",
+            "Google",
+        );
+        assert_eq!(lookup(&antigravity), Some("cat02"));
+        let click = item(
+            ItemKind::StoreApp,
+            "单击以执行",
+            "MicrosoftWindows.Client.CoreAI_cw5n1h2txyewy!ClickToDoApp",
+            "",
+        );
+        assert_eq!(lookup(&click), Some("cat09"));
+        let welcome = item(
+            ItemKind::StoreApp,
+            "入门",
+            "MicrosoftWindows.Client.CBS_cw5n1h2txyewy!WebExperienceHost",
+            "",
+        );
+        assert_eq!(lookup(&welcome), Some("cat09"));
+        let wallpaper = item(
+            ItemKind::Steam,
+            "Wallpaper Engine",
+            "steam://rungameid/431960",
+            "Wallpaper Engine Team",
+        );
+        assert_eq!(lookup(&wallpaper), Some("cat07"));
+        let unknown_bootstrap = item(
+            ItemKind::Exe,
+            "Bootstrapper",
+            r"D:\Apps\bootstrapper-v2.exe",
+            "",
+        );
+        assert_eq!(lookup(&unknown_bootstrap), None);
+        let paradox = item(
+            ItemKind::Exe,
+            "Paradox Launcher v2",
+            r"C:\Users\me\AppData\Local\Programs\Paradox Interactive\launcher\bootstrapper-v2.exe",
+            "Paradox Interactive",
+        );
+        assert_eq!(lookup(&paradox), Some("cat06"));
+    }
 }

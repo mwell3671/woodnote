@@ -983,7 +983,6 @@ const NAME_ALIASES: Terms = &[
     (
         CAT_GAMES,
         &[
-            "steam",
             "epic games launcher",
             "wegame",
             "battle.net",
@@ -1747,7 +1746,6 @@ const PATHS: Terms = &[
     (
         CAT_DESIGN,
         &[
-            "adobe",
             "autodesk",
             "blender foundation",
             "corel",
@@ -1759,7 +1757,6 @@ const PATHS: Terms = &[
             "rhino",
             "maxon",
             "cinema 4d",
-            "unity hub",
             "unity editor",
             "unreal engine",
             "substance",
@@ -2063,7 +2060,6 @@ const PUBLISHERS: Terms = &[
             "glasswire",
         ],
     ),
-    (CAT_BUILTIN, &["microsoft corporation"]),
 ];
 
 /// Clear purpose phrases in a display name.
@@ -2443,7 +2439,8 @@ fn is_windows_builtin(item: &AppItem) -> bool {
     if item.kind == ItemKind::StoreApp {
         let microsoft_aumid = raw.starts_with("microsoft.")
             || raw.contains("!microsoft.")
-            || (raw.starts_with("windows.") && raw.contains("_cw5n1h2txyewy!"));
+            || ((raw.starts_with("windows.") || raw.starts_with("microsoftwindows."))
+                && raw.contains("_cw5n1h2txyewy!"));
         return microsoft_aumid
             || (raw.contains('!') && item.publisher.to_ascii_lowercase().contains("microsoft"));
     }
@@ -2479,11 +2476,14 @@ pub fn classify(item: &AppItem) -> Option<&'static str> {
     score_terms(&mut scores, &fields.name, NAME_ALIASES, 110);
     score_exact_exe(&mut scores, &fields.exe, EXE_ALIASES, 95);
     score_terms(&mut scores, &fields.path, PATHS, 55);
-    // Vendor directory + publisher alone is 65, below MIN_SCORE on purpose: Adobe
-    // Connect is not a design tool and NVIDIA Broadcast is not a system utility.
+    // Vendor directory + publisher alone stays below MIN_SCORE on purpose: vendor
+    // suites include tools that are not their flagship category.
     score_terms(&mut scores, &fields.publisher, PUBLISHERS, 10);
     score_terms(&mut scores, &fields.name, STRONG_NAME_TERMS, 70);
     score_terms(&mut scores, &fields.name, WEAK_NAME_TERMS, 40);
+    if !is_windows_builtin(item) {
+        scores[slot(CAT_BUILTIN)] = 0;
+    }
 
     let mut best = (0usize, 0u16);
     let mut second = 0u16;
@@ -2498,8 +2498,7 @@ pub fn classify(item: &AppItem) -> Option<&'static str> {
         }
     }
     let uncertain = best.1 < MIN_SCORE || best.1.saturating_sub(second) < MIN_MARGIN;
-    let unproven_builtin = CATEGORIES[best.0] == CAT_BUILTIN && !is_windows_builtin(item);
-    if uncertain || unproven_builtin {
+    if uncertain {
         None
     } else {
         Some(CATEGORIES[best.0])
@@ -2507,8 +2506,8 @@ pub fn classify(item: &AppItem) -> Option<&'static str> {
 }
 
 /// One-time upgrade pass for old auto-discovered rows still sitting in 待分类.
-/// Fixed rows, rows in any user folder, registry leftovers and deep-scan
-/// candidates are never candidates for this pass.
+/// Fixed, manually locked or noted rows, rows in any user folder, registry leftovers,
+/// dormant history, and deep-scan candidates are never candidates for this pass.
 pub fn classify_unplaced(catalog: &mut Catalog, folders: &FolderTree) -> usize {
     let mut changed = 0;
     for item in &mut catalog.items {
@@ -2517,7 +2516,7 @@ pub fn classify_unplaced(catalog: &mut Catalog, folders: &FolderTree) -> usize {
             || !item.notes.trim().is_empty()
             || item.folder_id != F_INBOX
             || item.kind == ItemKind::Other
-            || item.status == "deep_unclaimed"
+            || item.status != "normal"
         {
             continue;
         }
@@ -2725,11 +2724,12 @@ mod tests {
 
     #[test]
     fn conflicting_categories_are_left_for_the_user() {
+        // Media and design each claim one equally strong product word.
         assert_eq!(
             classify(&item(
                 ItemKind::Exe,
-                "Steam Photoshop",
-                r"D:\Apps\SteamPhotoshop.exe",
+                "PotPlayer Photoshop",
+                r"D:\Apps\MysteryDemo.exe",
                 "",
             )),
             None
@@ -3029,9 +3029,10 @@ mod tests {
         );
         let folders = FolderTree::default_tree();
         let count = classify_unplaced(&mut catalog, &folders);
-        assert_eq!(count, 3);
+        assert_eq!(count, 2);
         assert_eq!(catalog.get("auto-photo").unwrap().folder_id, CAT_DESIGN);
-        assert_eq!(catalog.get("auto-sleepy").unwrap().folder_id, CAT_MEDIA);
+        // A dormant historical row keeps its old inbox placement: v2 never wakes or moves it.
+        assert_eq!(catalog.get("auto-sleepy").unwrap().folder_id, F_INBOX);
         assert_eq!(catalog.get("auto-sleepy").unwrap().status, "dormant");
         assert_eq!(catalog.get("auto-store").unwrap().folder_id, CAT_MEDIA);
         assert_eq!(catalog.get("manual-photo").unwrap().folder_id, "cat01");
@@ -3065,5 +3066,72 @@ mod tests {
         catalog.insert_or_replace(photo);
         assert_eq!(classify_unplaced(&mut catalog, &folders), 0);
         assert_eq!(catalog.get("photo").unwrap().folder_id, F_INBOX);
+    }
+
+    #[test]
+    fn curated_steam_tool_wallpaper_engine_goes_to_system_tools_but_games_stay_games() {
+        assert_eq!(
+            classify(&item(
+                ItemKind::Steam,
+                "Wallpaper Engine",
+                "steam://rungameid/431960",
+                "Wallpaper Engine Team",
+            )),
+            Some(CAT_SYSTEM)
+        );
+        assert_eq!(
+            classify(&item(
+                ItemKind::Steam,
+                "Steam Music",
+                "steam://rungameid/999999",
+                "",
+            )),
+            Some(CAT_GAMES)
+        );
+    }
+
+    #[test]
+    fn bare_steam_name_alias_no_longer_steals_engine_suffix() {
+        assert_eq!(
+            classify(&item(
+                ItemKind::Exe,
+                "SiglusEngine_Steam",
+                r"E:\BaiduNetdiskDownload\CLANNAD\CLANNAD\SiglusEngine_Steam.exe",
+                "",
+            )),
+            None
+        );
+        assert_eq!(
+            classify(&item(
+                ItemKind::Exe,
+                "Steam",
+                r"D:\Steam\Steam.exe",
+                "Valve",
+            )),
+            Some(CAT_GAMES)
+        );
+    }
+
+    #[test]
+    fn builtin_publisher_score_is_removed_and_non_builtin_falls_through() {
+        assert!(PUBLISHERS.iter().all(|(category, _)| *category != CAT_BUILTIN));
+        // "终端" alone would be an exact built-in name (cat09) plus weak dev evidence;
+        // JetBrains path/publisher add real dev evidence. Without Windows provenance the
+        // built-in bucket must be zeroed before choosing a winner, leaving the dev score.
+        let fake_terminal = item(
+            ItemKind::Exe,
+            "终端",
+            r"C:\Program Files\JetBrains\vendorapp.exe",
+            "JetBrains s.r.o.",
+        );
+        assert!(!is_windows_builtin(&fake_terminal));
+        assert_eq!(classify(&fake_terminal), Some(CAT_DEV));
+        for prefix in [
+            "microsoftwindows.client.cbs_cw5n1h2txyewy!webexperiencehost",
+            "microsoftwindows.client.coreai_cw5n1h2txyewy!clicktodoapp",
+        ] {
+            let store = item(ItemKind::StoreApp, "内置入口", prefix, "");
+            assert!(is_windows_builtin(&store));
+        }
     }
 }
