@@ -101,8 +101,99 @@ impl WinApp {
                 self.draw_local_dialog_paper(w, h)
             }
             Some(Modal::Settings) => self.draw_settings_overlay_paper(w, h),
+            Some(Modal::About) => self.draw_about_paper(w, h),
             None => {}
         }
+    }
+
+    pub(super) fn draw_about_paper(&mut self, w: f32, h: f32) {
+        let (card, close) = self.about_layout();
+        let g = &mut self.gdip;
+        scrim(g, w, h);
+        paper_card(g, card.0, card.1, card.2, card.3);
+        let seal_size = 38.0;
+        let seal_x = card.0 + 30.0;
+        let seal_y = card.1 + 26.0;
+        hard_shadow(
+            g,
+            seal_x,
+            seal_y,
+            seal_size,
+            seal_size,
+            6.0,
+            2.0,
+            2.0,
+            SEAL.argb(51),
+        );
+        g.fill_round_rect(seal_x, seal_y, seal_size, seal_size, 6.0, CINNABAR.opaque());
+        g.draw_display_text(
+            seal_x,
+            seal_y - 0.5,
+            seal_size,
+            seal_size,
+            Display::Seal.text(),
+            20.0,
+            PAPER,
+            255,
+            1,
+        );
+        g.draw_text_aligned(
+            seal_x + 54.0,
+            card.1 + 22.0,
+            card.2 - 110.0,
+            44.0,
+            "关于木笺",
+            22.0,
+            INK,
+            255,
+            true,
+            0,
+        );
+        g.draw_line(
+            card.0 + 30.0,
+            card.1 + 84.0,
+            card.0 + card.2 - 30.0,
+            card.1 + 84.0,
+            WARM.hairline.opaque(),
+            1.0,
+        );
+        g.draw_text_aligned(
+            card.0 + 30.0,
+            card.1 + 96.0,
+            card.2 - 60.0,
+            34.0,
+            "木笺 · by mwell3671",
+            16.0,
+            INK,
+            255,
+            true,
+            0,
+        );
+        g.draw_text_aligned(
+            card.0 + 30.0,
+            card.1 + 134.0,
+            card.2 - 60.0,
+            26.0,
+            &format!("当前版本：v{}", env!("CARGO_PKG_VERSION")),
+            13.0,
+            WARM.ink_2,
+            255,
+            false,
+            0,
+        );
+        g.draw_text_aligned(
+            card.0 + 30.0,
+            card.1 + 164.0,
+            card.2 - 60.0,
+            22.0,
+            "MIT License  ·  Copyright (c) 2026 mwell3671",
+            11.5,
+            WARM.ink_3,
+            255,
+            false,
+            0,
+        );
+        primary_button(g, close, "知道了");
     }
 
     fn draw_settings_overlay_paper(&mut self, w: f32, h: f32) {

@@ -17,6 +17,7 @@ pub enum MenuCommand {
     DeepScan,
     ResetLayout,
     Settings,
+    About,
     OpenDataDir,
     Exit,
     Launch(String),

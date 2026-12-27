@@ -1644,6 +1644,14 @@ impl WinApp {
                 self.invalidate();
                 return;
             }
+            Some(Modal::About) => {
+                let (card, close) = self.about_layout();
+                if inside(close) || !inside(card) {
+                    self.modal = None;
+                }
+                self.invalidate();
+                return;
+            }
             None => {}
         }
         if self.menu.is_some() {
@@ -2476,6 +2484,7 @@ impl WinApp {
             MenuItem::separator(),
             MenuItem::item("设置…", C::Settings).shortcut("Ctrl+,"),
             MenuItem::item("打开数据目录", C::OpenDataDir),
+            MenuItem::item("关于木笺", C::About),
             MenuItem::separator(),
             MenuItem::item("退出木笺", C::Exit),
         ]
@@ -2656,6 +2665,10 @@ impl WinApp {
                 }
             }
             C::Settings => self.show_settings_window(),
+            C::About => {
+                self.modal = Some(Modal::About);
+                self.invalidate();
+            }
             C::OpenDataDir => {
                 let _ = std::process::Command::new("explorer.exe")
                     .arg(&self.core.paths.dir)

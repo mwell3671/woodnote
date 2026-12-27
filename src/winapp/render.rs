@@ -530,6 +530,7 @@ impl WinApp {
             Some(Modal::ResetLayout) => self.draw_reset_confirm(w, h),
             Some(Modal::LocalOverwrite) | Some(Modal::LocalResult) => self.draw_local_dialog(w, h),
             Some(Modal::Settings) => self.draw_settings_overlay(w, h),
+            Some(Modal::About) => self.draw_about_paper(w, h),
             None => {}
         }
     }

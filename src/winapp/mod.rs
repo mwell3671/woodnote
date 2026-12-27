@@ -51,6 +51,16 @@ pub const IDC_EDITOR: i32 = 102;
 pub const CANVAS_CLIP_TOP: f32 = chrome::BAR_H;
 type UiRect = (f32, f32, f32, f32);
 
+pub(super) fn about_dialog_rect(w: f32, h: f32) -> (UiRect, UiRect) {
+    let cw = 400.0f32.min(w - 40.0);
+    let ch = 248.0f32.min(h - 40.0);
+    let x = ((w - cw) * 0.5).max(8.0);
+    let centered_y = (h - ch) * 0.5 + 32.0;
+    let y = centered_y.min(h - ch - 20.0).max(8.0);
+    let close = (x + cw - 32.0 - 112.0, y + ch - 58.0, 112.0, 36.0);
+    ((x, y, cw, ch), close)
+}
+
 pub const TIMER_FRAME: usize = 1;
 pub const TIMER_WALLPAPER: usize = 2;
 pub const WM_APP_EDIT_ENTER: u32 = WM_APP + 1;
@@ -83,6 +93,7 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modal {
     Settings,
+    About,
     CloseConfirm,
     ResetLayout,
     LocalOverwrite,
@@ -750,6 +761,10 @@ impl WinApp {
             }
             LRESULT(HTCLIENT as isize)
         }
+    }
+
+    pub fn about_layout(&self) -> (UiRect, UiRect) {
+        about_dialog_rect(self.client_w as f32, self.client_h as f32)
     }
 
     pub fn settings_layout(&self) -> (UiRect, UiRect) {

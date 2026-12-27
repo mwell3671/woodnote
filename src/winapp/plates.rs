@@ -314,6 +314,20 @@ mod tests {
     }
 
     #[test]
+    fn about_dialog_is_centred_horizontally_and_slightly_lower() {
+        for (w, h) in [(1240.0, 760.0), (1400.0, 820.0), (800.0, 520.0)] {
+            let (card, close) = super::super::about_dialog_rect(w, h);
+            assert!((card.0 + card.2 * 0.5 - w * 0.5).abs() < 0.01);
+            assert!(card.1 > (h - card.3) * 0.5);
+            assert!(card.0 >= 0.0 && card.1 >= 0.0);
+            assert!(card.0 + card.2 <= w && card.1 + card.3 <= h);
+            assert!(close.0 >= card.0 && close.1 >= card.1);
+            assert!(close.0 + close.2 <= card.0 + card.2);
+            assert!(close.1 + close.3 <= card.1 + card.3);
+        }
+    }
+
+    #[test]
     fn dense_viewport_culling_respects_toolbar_and_status_bounds() {
         use super::super::paper::rect_visible_in_viewport;
         assert!(rect_visible_in_viewport(
