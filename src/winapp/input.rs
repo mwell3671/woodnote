@@ -140,15 +140,11 @@ unsafe extern "system" fn child_edit_proc(
                 }
                 return LRESULT(0);
             }
-            if id == IDC_SEARCH
-                && matches!(vk, v if v == VK_F5.0 as u32 || v == VK_F2.0 as u32 || v == VK_DOWN.0 as u32 || v == VK_UP.0 as u32)
-            {
+            if id == IDC_SEARCH && search_edit_key_consumed(vk) {
                 if let Ok(parent) = GetParent(hwnd) {
                     let _ = PostMessageW(Some(parent), WM_KEYDOWN, wparam, lparam);
                 }
-                if vk == VK_F5.0 as u32 || vk == VK_F2.0 as u32 {
-                    return LRESULT(0);
-                }
+                return LRESULT(0);
             }
         }
         if msg == WM_NCDESTROY {
@@ -186,6 +182,13 @@ fn key_down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> boo
     unsafe { (GetKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+fn search_edit_key_consumed(vk: u32) -> bool {
+    vk == VK_F5.0 as u32
+        || vk == VK_F2.0 as u32
+        || vk == VK_DOWN.0 as u32
+        || vk == VK_UP.0 as u32
+}
+
 impl WinApp {
     // ---------------------------------------------------------------- search / editors
     pub fn focus_search(&mut self) {
@@ -201,22 +204,57 @@ impl WinApp {
     pub fn on_search_changed(&mut self) {
         let text = window_text(self.search_hwnd);
         self.core.set_query(&text);
-        self.selected = None;
+        self.selected = self.core.first_launchable_search_key();
         self.ensure_timer();
         self.invalidate();
+    }
+
+    fn clear_search_and_focus_main(&mut self) {
+        set_text(self.search_hwnd, "");
+        self.core.set_query("");
+        self.selected = None;
+        unsafe {
+            let _ = SetFocus(Some(self.hwnd));
+        }
+        self.invalidate();
+    }
+
+    fn ensure_search_selection_visible(&mut self) {
+        if self.core.settings.view != ViewMode::Outline {
+            return;
+        }
+        let Some(key) = self.selected.as_deref() else {
+            return;
+        };
+        if let Some(row_idx) = self.core.rows.iter().position(|row| row.key == key) {
+            self.ensure_visible_row(row_idx);
+        }
+    }
+
+    fn move_search_selection(&mut self, forward: bool) {
+        self.selected = self
+            .core
+            .step_search_selection(self.selected.as_deref(), forward);
+        self.ensure_search_selection_visible();
+        self.ensure_timer();
+        self.invalidate();
+    }
+
+    fn activate_search_result(&mut self) {
+        let Some(key) = self.core.search_enter_key(self.selected.as_deref()) else {
+            return;
+        };
+        let launched = self.launch_item_by_id(&key);
+        if launched {
+            self.clear_search_and_focus_main();
+        }
     }
 
     pub fn on_editor_enter(&mut self, id: i32) {
         if id == IDC_EDITOR {
             self.commit_editor();
         } else if id == IDC_SEARCH {
-            if let Some(key) = self.selected.clone() {
-                if let Some(it) = self.core.item(&key) {
-                    if it.launchable() {
-                        self.launch_item_by_id(&key);
-                    }
-                }
-            }
+            self.activate_search_result();
         }
     }
 
@@ -224,12 +262,7 @@ impl WinApp {
         if id == IDC_EDITOR {
             self.cancel_editor();
         } else if id == IDC_SEARCH {
-            set_text(self.search_hwnd, "");
-            self.core.set_query("");
-            unsafe {
-                let _ = SetFocus(Some(self.hwnd));
-            }
-            self.invalidate();
+            self.clear_search_and_focus_main();
         }
     }
 
@@ -930,9 +963,9 @@ impl WinApp {
         self.invalidate();
     }
 
-    fn launch_item_by_id(&mut self, key: &str) {
+    fn launch_item_by_id(&mut self, key: &str) -> bool {
         let Some(it) = self.core.item(key).cloned() else {
-            return;
+            return false;
         };
         if it.kind == ItemKind::Other {
             if woodnote::launch::file_location(&it).is_some() {
@@ -940,11 +973,14 @@ impl WinApp {
             } else {
                 self.view_system_apps(key);
             }
-            return;
+            return false;
         }
         let result = woodnote::launch::launch(&it);
-        match result {
-            Ok(()) => self.set_status(format!("已启动 {}", it.name), false),
+        let launched = match result {
+            Ok(()) => {
+                self.set_status(format!("已启动 {}", it.name), false);
+                true
+            }
             Err(e) => {
                 self.set_status(format!("无法启动 {}：{e}", it.name), true);
                 let msg = wide(&format!("无法启动「{}」。\n\n{}", it.name, e));
@@ -957,9 +993,11 @@ impl WinApp {
                         MB_OK | MB_ICONWARNING,
                     );
                 }
+                false
             }
-        }
+        };
         self.invalidate();
+        launched
     }
 
     fn open_selected_location(&mut self, key: &str) {
@@ -2939,6 +2977,7 @@ impl WinApp {
             } else if !self.core.query.is_empty() {
                 set_text(self.search_hwnd, "");
                 self.core.set_query("");
+                self.selected = None;
                 self.invalidate();
             } else {
                 self.selected = None;
@@ -3001,6 +3040,10 @@ impl WinApp {
             return;
         }
         if vk == VK_RETURN.0 {
+            if self.core.view.query_active {
+                self.activate_search_result();
+                return;
+            }
             if let Some(k) = self.selected.clone() {
                 if let Some(it) = self.core.item(&k) {
                     if it.kind == ItemKind::Other {
@@ -3028,6 +3071,10 @@ impl WinApp {
         }
         if vk == VK_DOWN.0 || vk == VK_UP.0 {
             let down = vk == VK_DOWN.0;
+            if self.core.view.query_active {
+                self.move_search_selection(down);
+                return;
+            }
             if self.core.settings.view == ViewMode::Outline {
                 if !self.core.rows.is_empty() {
                     let cur = self
@@ -3323,6 +3370,16 @@ mod tests {
     use woodnote::model::{AppItem, ItemKind};
     use woodnote::ui::outline::{build_outline, OutlineRow, RowKind};
     use woodnote::view::{build_view, ViewOptions};
+
+    #[test]
+    fn search_edit_consumes_up_down_and_forwards_them_to_main_window() {
+        assert!(search_edit_key_consumed(VK_DOWN.0 as u32));
+        assert!(search_edit_key_consumed(VK_UP.0 as u32));
+        assert!(search_edit_key_consumed(VK_F2.0 as u32));
+        assert!(search_edit_key_consumed(VK_F5.0 as u32));
+        assert!(!search_edit_key_consumed(VK_RETURN.0 as u32));
+        assert!(!search_edit_key_consumed(VK_ESCAPE.0 as u32));
+    }
 
     #[test]
     fn folio_rows_win_hit_testing_over_selected_sheet_container() {

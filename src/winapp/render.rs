@@ -3206,6 +3206,7 @@ impl WinApp {
                 WARM.cinnabar.opaque(),
             );
         }
+        let search_line = self.core.search_status_line();
         let left = if let Some(p) = &self.deep_progress {
             let mut cur = p.current_dir.clone();
             if cur.chars().count() > 48 {
@@ -3221,6 +3222,8 @@ impl WinApp {
                 );
             }
             format!("全盘深挖中 · 候选 {} · 正在检查 {}", p.candidates, cur)
+        } else if let Some(line) = search_line.clone() {
+            line
         } else {
             self.status.clone()
         };
@@ -3231,7 +3234,7 @@ impl WinApp {
             hh,
             &left,
             CAPTION,
-            if self.status_error {
+            if self.status_error && search_line.is_none() {
                 WARM.rouge
             } else {
                 WARM.ink_2

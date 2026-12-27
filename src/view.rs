@@ -30,6 +30,8 @@ pub struct ViewData {
     pub matching_items: HashSet<usize>,
     /// Global relevance order for the active query (empty when no query is active).
     pub ranked_items: Vec<usize>,
+    /// Item id -> byte ranges of the display name hit by the query (raw or pinyin).
+    pub highlight_ranges: HashMap<String, Vec<(usize, usize)>>,
 }
 
 impl ViewData {
@@ -128,22 +130,22 @@ pub fn item_match_score(item: &AppItem, tokens: &[String], category_matched: boo
         if !publisher_lower.is_empty() && publisher_lower.contains(token) {
             bump(&mut best, SCORE_PUBLISHER);
         }
-        if let Some(quality) = crate::pinyin::full_pinyin_match(&item.name, token) {
+        if let Some(span) = crate::pinyin::full_pinyin_match(&item.name, token) {
             bump(
                 &mut best,
                 pinyin_quality_score(
-                    quality,
+                    span.quality,
                     SCORE_PINYIN_FULL_EXACT,
                     SCORE_PINYIN_FULL_PREFIX,
                     SCORE_PINYIN_FULL_SUBSTRING,
                 ),
             );
         }
-        if let Some(quality) = crate::pinyin::initials_match(&item.name, token) {
+        if let Some(span) = crate::pinyin::initials_match(&item.name, token) {
             bump(
                 &mut best,
                 pinyin_quality_score(
-                    quality,
+                    span.quality,
                     SCORE_PINYIN_INITIALS_EXACT,
                     SCORE_PINYIN_INITIALS_PREFIX,
                     SCORE_PINYIN_INITIALS_SUBSTRING,
@@ -182,6 +184,63 @@ pub fn item_match_score(item: &AppItem, tokens: &[String], category_matched: boo
 
 pub fn item_matches_tokens(item: &AppItem, tokens: &[String]) -> bool {
     item_match_score(item, tokens, false).is_some()
+}
+
+fn lower_with_offsets(name: &str) -> (String, Vec<(usize, usize)>) {
+    let mut lower = String::new();
+    let mut offsets = Vec::with_capacity(name.len());
+    for (start, ch) in name.char_indices() {
+        let end = start + ch.len_utf8();
+        let before = lower.len();
+        lower.extend(ch.to_lowercase());
+        for _ in before..lower.len() {
+            offsets.push((start, end));
+        }
+    }
+    (lower, offsets)
+}
+
+/// Byte ranges in `name` to emphasise for the given lowercase query tokens.
+pub fn highlight_ranges(name: &str, tokens: &[String]) -> Vec<(usize, usize)> {
+    let (lower, offsets) = lower_with_offsets(name);
+    let mut raw: Vec<(usize, usize)> = Vec::new();
+    for token in tokens {
+        let token = token.to_lowercase();
+        if token.is_empty() {
+            continue;
+        }
+        for (start, _) in lower.match_indices(token.as_str()) {
+            let end = start + token.len();
+            if let (Some(&(name_start, _)), Some(&(_, name_end))) =
+                (offsets.get(start), offsets.get(end - 1))
+            {
+                raw.push((name_start, name_end));
+            }
+        }
+        for span in crate::pinyin::name_pinyin_spans(name, &token) {
+            raw.push((span.start, span.end));
+        }
+    }
+    raw.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in raw {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    merged
+}
+
+pub fn search_status_text(query: &str, total: usize) -> String {
+    format!(
+        "搜索「{}」：匹配 {} 项 · ↑↓ 选择 · Enter 启动 · Esc 清空",
+        query.trim(),
+        total
+    )
 }
 
 fn compare_names(catalog: &Catalog, a: usize, b: usize) -> Ordering {
@@ -269,6 +328,10 @@ pub fn build_view(catalog: &Catalog, tree: &FolderTree, opts: &ViewOptions) -> V
                 data.items.entry(fid.to_string()).or_default().push(idx);
                 data.matching_items.insert(idx);
                 scores.insert(idx, score);
+                let ranges = highlight_ranges(&item.name, &tokens);
+                if !ranges.is_empty() {
+                    data.highlight_ranges.insert(item.id.clone(), ranges);
+                }
             }
         } else {
             data.items.entry(fid.to_string()).or_default().push(idx);
@@ -794,5 +857,47 @@ mod tests {
             },
         );
         assert_eq!(w.total, 0);
+    }
+
+    #[test]
+    fn highlight_ranges_cover_direct_and_pinyin_name_matches() {
+        let toks = |items: &[&str]| -> Vec<String> { items.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(highlight_ranges("微信", &toks(&["weixin"])), vec![(0, 6)]);
+        assert_eq!(highlight_ranges("微信", &toks(&["wx"])), vec![(0, 6)]);
+        assert_eq!(
+            highlight_ranges("Alpha Direct", &toks(&["alpha"])),
+            vec![(0, 5)]
+        );
+        assert_eq!(
+            highlight_ranges("Alpha Direct", &toks(&["ALPHA"])),
+            vec![(0, 5)]
+        );
+        assert_eq!(highlight_ranges("QQ音乐", &toks(&["qqyy"])), vec![(0, 8)]);
+        assert_eq!(
+            highlight_ranges("Zulu Alpha Suite", &toks(&["alpha"])),
+            vec![(5, 10)]
+        );
+        assert!(highlight_ranges("微信", &toks(&["3.9.12.55"])).is_empty());
+        assert!(highlight_ranges("微信", &toks(&["腾讯", "深圳"])).is_empty());
+        let mut c = Catalog::new();
+        c.insert_or_replace(searchable("wx", "微信", "cat04", r"C:\Apps\App.exe"));
+        let v = build_view(
+            &c,
+            &FolderTree::default_tree(),
+            &ViewOptions {
+                query: "wx".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(v.highlight_ranges.get("wx"), Some(&vec![(0, 6)]));
+    }
+
+    #[test]
+    fn search_status_text_reports_query_count_and_shortcuts() {
+        let text = search_status_text("  wx ", 1);
+        assert!(text.contains("wx"));
+        assert!(text.contains("匹配 1 项"));
+        assert!(text.contains("Enter"));
+        assert!(text.contains("Esc"));
     }
 }

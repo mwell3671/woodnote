@@ -578,6 +578,65 @@ impl App {
         }
     }
 
+    pub fn search_result_keys(&self) -> Vec<String> {
+        if !self.view.query_active {
+            return Vec::new();
+        }
+        let catalog = self.active_catalog();
+        self.view
+            .ranked_items
+            .iter()
+            .filter_map(|&index| catalog.items.get(index).map(|item| item.id.clone()))
+            .collect()
+    }
+
+    pub fn first_launchable_search_key(&self) -> Option<String> {
+        if !self.view.query_active {
+            return None;
+        }
+        let catalog = self.active_catalog();
+        self.view
+            .ranked_items
+            .iter()
+            .filter_map(|&index| catalog.items.get(index))
+            .find(|item| item.launchable())
+            .map(|item| item.id.clone())
+    }
+
+    pub fn search_enter_key(&self, selected: Option<&str>) -> Option<String> {
+        let keys = self.search_result_keys();
+        if keys.is_empty() {
+            return None;
+        }
+        if let Some(selected) = selected {
+            if keys.iter().any(|key| key == selected) {
+                return Some(selected.to_string());
+            }
+        }
+        keys.into_iter().next()
+    }
+
+    pub fn step_search_selection(&self, current: Option<&str>, forward: bool) -> Option<String> {
+        let keys = self.search_result_keys();
+        if keys.is_empty() {
+            return None;
+        }
+        let current = current.and_then(|key| keys.iter().position(|candidate| candidate == key));
+        let next = match (current, forward) {
+            (Some(index), true) => (index + 1) % keys.len(),
+            (Some(index), false) => (index + keys.len() - 1) % keys.len(),
+            (None, true) => 0,
+            (None, false) => keys.len() - 1,
+        };
+        Some(keys[next].clone())
+    }
+
+    pub fn search_status_line(&self) -> Option<String> {
+        self.view
+            .query_active
+            .then(|| crate::view::search_status_text(&self.query, self.view.total))
+    }
+
     pub fn set_view(&mut self, view: ViewMode) -> Result<(), String> {
         if self.settings.view != view {
             self.settings.view = view;
@@ -2193,6 +2252,63 @@ mod tests {
         assert!(app.layout.nodes.iter().any(
             |n| n.folder_id == "installed_only" && n.kind == crate::ui::layout::LayoutKind::App
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_selection_prefers_first_launchable_and_cycles_all_visible_results() {
+        let dir = tmpdir("search_nav");
+        let mut app = App::load(&dir).unwrap();
+        let mut other = sample("other", "Alpha", "installed_only");
+        other.kind = ItemKind::Other;
+        other.target = String::new();
+        other.pinned = false;
+        let mut first = sample("app", "Alpha App", "cat01");
+        first.target = r"C:\demo\a.exe".into();
+        first.pinned = false;
+        let mut second = sample("beta", "Beta Alpha", "cat01");
+        second.target = r"C:\demo\b.exe".into();
+        second.pinned = false;
+        app.catalog
+            .insert_or_replace(sample("keep", "Gamma", "cat04"));
+        app.catalog.insert_or_replace(other);
+        app.catalog.insert_or_replace(first);
+        app.catalog.insert_or_replace(second);
+        app.set_query("alpha");
+        assert_eq!(app.query, "alpha");
+        assert_eq!(app.search_result_keys(), vec!["other", "app", "beta"]);
+        assert_eq!(app.first_launchable_search_key().as_deref(), Some("app"));
+        assert_eq!(app.step_search_selection(None, true).as_deref(), Some("other"));
+        assert_eq!(app.step_search_selection(None, false).as_deref(), Some("beta"));
+        assert_eq!(
+            app.step_search_selection(Some("app"), true).as_deref(),
+            Some("beta")
+        );
+        assert_eq!(
+            app.step_search_selection(Some("beta"), true).as_deref(),
+            Some("other")
+        );
+        assert_eq!(
+            app.step_search_selection(Some("other"), false).as_deref(),
+            Some("beta")
+        );
+        assert_eq!(app.search_enter_key(None).as_deref(), Some("other"));
+        assert_eq!(
+            app.search_enter_key(Some("beta")).as_deref(),
+            Some("beta")
+        );
+        assert_eq!(
+            app.search_enter_key(Some("stale")).as_deref(),
+            Some("other")
+        );
+        let status = app.search_status_line().unwrap();
+        assert!(status.contains("alpha"));
+        assert!(status.contains("匹配 3 项"));
+        app.set_query("");
+        assert!(app.search_result_keys().is_empty());
+        assert_eq!(app.first_launchable_search_key(), None);
+        assert_eq!(app.search_enter_key(None), None);
+        assert_eq!(app.search_status_line(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

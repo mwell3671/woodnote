@@ -7,12 +7,21 @@ pub(crate) enum PinyinQuality {
     Substring,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PinyinSpan {
+    pub quality: PinyinQuality,
+    pub start: usize,
+    pub end: usize,
+}
+
 enum Reading {
     Ascii(char),
     Han(&'static [&'static str]),
 }
 
 struct Unit {
+    byte_start: usize,
+    byte_end: usize,
     reading: Reading,
 }
 
@@ -54,14 +63,18 @@ fn syllables_for(ch: char) -> Option<&'static [&'static str]> {
 fn segments(name: &str) -> Vec<Vec<Unit>> {
     let mut out: Vec<Vec<Unit>> = Vec::new();
     let mut current: Vec<Unit> = Vec::new();
-    for ch in name.chars() {
+    for (byte_start, ch) in name.char_indices() {
         let reading = if ch.is_ascii_alphanumeric() {
             Some(Reading::Ascii(ch.to_ascii_lowercase()))
         } else {
             syllables_for(ch).map(Reading::Han)
         };
         match reading {
-            Some(reading) => current.push(Unit { reading }),
+            Some(reading) => current.push(Unit {
+                byte_start,
+                byte_end: byte_start + ch.len_utf8(),
+                reading,
+            }),
             None if ch.is_ascii() && !ch.is_ascii_alphanumeric() => {}
             None => {
                 if !current.is_empty() {
@@ -76,24 +89,24 @@ fn segments(name: &str) -> Vec<Vec<Unit>> {
     out
 }
 
-fn better(current: Option<PinyinQuality>, candidate: PinyinQuality) -> Option<PinyinQuality> {
+fn better(current: Option<PinyinSpan>, candidate: PinyinSpan) -> Option<PinyinSpan> {
     let rank = |quality| match quality {
         PinyinQuality::Exact => 0,
         PinyinQuality::Prefix => 1,
         PinyinQuality::Substring => 2,
     };
     match current {
-        Some(existing) if rank(existing) <= rank(candidate) => Some(existing),
+        Some(existing) if rank(existing.quality) <= rank(candidate.quality) => Some(existing),
         _ => Some(candidate),
     }
 }
 
-pub(crate) fn full_pinyin_match(name: &str, token: &str) -> Option<PinyinQuality> {
+pub(crate) fn full_pinyin_match(name: &str, token: &str) -> Option<PinyinSpan> {
     if token.len() < 2 || !token.chars().all(|ch| ch.is_ascii_alphanumeric()) {
         return None;
     }
     let byte_len = token.len();
-    let mut best: Option<PinyinQuality> = None;
+    let mut best: Option<PinyinSpan> = None;
     for segment in segments(name) {
         for start in 0..segment.len() {
             let mut positions = vec![false; byte_len + 1];
@@ -123,7 +136,14 @@ pub(crate) fn full_pinyin_match(name: &str, token: &str) -> Option<PinyinQuality
                     } else {
                         PinyinQuality::Substring
                     };
-                    best = better(best, quality);
+                    best = better(
+                        best,
+                        PinyinSpan {
+                            quality,
+                            start: segment[start].byte_start,
+                            end: unit.byte_end,
+                        },
+                    );
                     break;
                 }
                 if !any {
@@ -136,12 +156,12 @@ pub(crate) fn full_pinyin_match(name: &str, token: &str) -> Option<PinyinQuality
     best
 }
 
-pub(crate) fn initials_match(name: &str, token: &str) -> Option<PinyinQuality> {
+pub(crate) fn initials_match(name: &str, token: &str) -> Option<PinyinSpan> {
     if token.len() < 2 || !token.chars().all(|ch| ch.is_ascii_alphabetic()) {
         return None;
     }
     let letters: Vec<char> = token.chars().collect();
-    let mut best: Option<PinyinQuality> = None;
+    let mut best: Option<PinyinSpan> = None;
     for segment in segments(name) {
         if letters.len() > segment.len() {
             continue;
@@ -161,8 +181,27 @@ pub(crate) fn initials_match(name: &str, token: &str) -> Option<PinyinQuality> {
             } else {
                 PinyinQuality::Substring
             };
-            best = better(best, quality);
+            let end_unit = &segment[start + letters.len() - 1];
+            best = better(
+                best,
+                PinyinSpan {
+                    quality,
+                    start: segment[start].byte_start,
+                    end: end_unit.byte_end,
+                },
+            );
         }
     }
     best
+}
+
+pub(crate) fn name_pinyin_spans(name: &str, token: &str) -> Vec<PinyinSpan> {
+    let mut spans = Vec::new();
+    if let Some(span) = full_pinyin_match(name, token) {
+        spans.push(span);
+    }
+    if let Some(span) = initials_match(name, token) {
+        spans.push(span);
+    }
+    spans
 }

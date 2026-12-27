@@ -12,6 +12,7 @@ pub(super) struct ChildSlipSpec<'a> {
     pub hovered: bool,
     pub dimmed: bool,
     pub name: &'a str,
+    pub highlight: &'a [(usize, usize)],
     pub is_record_only: bool,
     pub has_notes: bool,
 }
@@ -176,8 +177,20 @@ pub(super) fn draw_child_slip(
 
     let name_w = x + w - reserve - tx;
     if name_w > 1.0 && !s.name.is_empty() {
-        g.draw_text_aligned(
-            tx, text_y, name_w, text_h, s.name, font_size, WARM.ink, text_alpha, false, 0,
+        super::paper::draw_text_highlighted(
+            g,
+            tx,
+            text_y,
+            name_w,
+            text_h,
+            s.name,
+            font_size,
+            WARM.ink,
+            text_alpha,
+            false,
+            0,
+            s.highlight,
+            WARM.cinnabar,
         );
     }
 

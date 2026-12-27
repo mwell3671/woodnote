@@ -20,6 +20,87 @@ const PAPER: Rgb = WARM.paper;
 const SEAL: Rgb = WARM.seal;
 const CINNABAR: Rgb = WARM.cinnabar;
 
+/// Left-aligned UI-face text with matched byte ranges drawn in cinnabar. Never uses the
+/// embedded display serif subset, so arbitrary app names stay covered by the system UI face.
+pub(super) fn draw_text_highlighted(
+    g: &mut GdiPlus,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    text: &str,
+    size: f32,
+    color: Rgb,
+    alpha: u8,
+    bold: bool,
+    align: i32,
+    ranges: &[(usize, usize)],
+    highlight: Rgb,
+) {
+    if ranges.is_empty() || align != 0 || text.is_empty() {
+        g.draw_text_aligned(x, y, w, h, text, size, color, alpha, bold, align);
+        return;
+    }
+    let mut cursor = 0usize;
+    let mut pen_x = x;
+    for &(start, end) in ranges {
+        if start < cursor
+            || end <= start
+            || end > text.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
+            continue;
+        }
+        if start > cursor {
+            let segment = &text[cursor..start];
+            g.draw_text_aligned(
+                pen_x,
+                y,
+                (x + w - pen_x).max(1.0),
+                h,
+                segment,
+                size,
+                color,
+                alpha,
+                bold,
+                0,
+            );
+            pen_x += g.measure_text(segment, size, bold);
+        }
+        let segment = &text[start..end];
+        g.draw_text_aligned(
+            pen_x,
+            y,
+            (x + w - pen_x).max(1.0),
+            h,
+            segment,
+            size,
+            highlight,
+            alpha,
+            bold,
+            0,
+        );
+        pen_x += g.measure_text(segment, size, bold);
+        cursor = end;
+    }
+    if cursor < text.len() {
+        let segment = &text[cursor..];
+        g.draw_text_aligned(
+            pen_x,
+            y,
+            (x + w - pen_x).max(1.0),
+            h,
+            segment,
+            size,
+            color,
+            alpha,
+            bold,
+            0,
+        );
+    }
+}
+
 /// Row heights and vertical margins shared by painting and hit-test regression tests.
 /// Returns `(row_height, margin_top, advance)` per row in `core.rows` order.
 pub(super) fn outline_metrics(
@@ -817,6 +898,7 @@ impl WinApp {
                 CINNABAR.opaque(),
             );
         }
+        let search_line = self.core.search_status_line();
         let left = if let Some(p) = &self.deep_progress {
             let mut cur = p.current_dir.clone();
             if cur.chars().count() > 48 {
@@ -832,6 +914,8 @@ impl WinApp {
                 );
             }
             format!("全盘深挖中 · 候选 {} · 正在检查 {}", p.candidates, cur)
+        } else if let Some(line) = search_line.clone() {
+            line
         } else {
             self.status.clone()
         };
@@ -842,7 +926,7 @@ impl WinApp {
             hh,
             &left,
             12.0,
-            if self.status_error {
+            if self.status_error && search_line.is_none() {
                 WARM.rouge
             } else {
                 WARM.ink_2
@@ -1204,8 +1288,27 @@ impl WinApp {
                     g.fill_ellipse(dcx - 3.0, cy - 3.0, 6.0, 6.0, pigment.opaque());
                     let alpha = if row.hidden_item { 130 } else { 255 };
                     let name_x = row_x + 79.0 + shift;
-                    g.draw_text_aligned(
-                        name_x, top, 320.0, rh, &row.label, 13.5, INK, alpha, false, 0,
+                    let highlights = self
+                        .core
+                        .view
+                        .highlight_ranges
+                        .get(&row.key)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    draw_text_highlighted(
+                        g,
+                        name_x,
+                        top,
+                        320.0,
+                        rh,
+                        &row.label,
+                        13.5,
+                        INK,
+                        alpha,
+                        false,
+                        0,
+                        highlights,
+                        CINNABAR,
                     );
                     let mut secondary = String::new();
                     if let Some(idx_item) = row.item_index {
@@ -2329,6 +2432,13 @@ impl WinApp {
                     let r = (4.0 * z).clamp(1.8, 6.0);
                     let alpha = if item.hidden { 150 } else { 255 };
                     let lifted = hovered || selected;
+                    let highlights = self
+                        .core
+                        .view
+                        .highlight_ranges
+                        .get(&item.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
                     if z >= 0.42 {
                         let _ = (r, lifted, alpha);
                         super::paper_fan::draw_child_slip(
@@ -2349,6 +2459,7 @@ impl WinApp {
                                 hovered,
                                 dimmed: item.hidden,
                                 name: &item.name,
+                                highlight: highlights,
                                 is_record_only: item.kind == ItemKind::Other,
                                 has_notes: !item.notes.is_empty(),
                             },
@@ -2367,7 +2478,8 @@ impl WinApp {
                             },
                         );
                         let fs = (8.5 * z).clamp(5.2, 7.4);
-                        g.draw_text_aligned(
+                        draw_text_highlighted(
+                            g,
                             sx + 5.0,
                             sy,
                             sw - 8.0,
@@ -2378,6 +2490,8 @@ impl WinApp {
                             if item.hidden { 140 } else { 245 },
                             false,
                             0,
+                            highlights,
+                            CINNABAR,
                         );
                     }
                 }

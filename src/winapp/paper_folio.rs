@@ -1,7 +1,8 @@
 //! Paper-folio presentation for one expanded branch. Positions come from the real nodes
 //! prepared in `ui::presentation`; Jelly still moves those nodes while dragging.
 use super::paper::{
-    category_kicker, draw_kicker_text, hard_shadow, paper_fill, rect_visible_in_viewport,
+    category_kicker, draw_kicker_text, draw_text_highlighted, hard_shadow, paper_fill,
+    rect_visible_in_viewport,
 };
 use super::WinApp;
 use crate::gdi::GdiPlus;
@@ -703,7 +704,15 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32, use_plates: bool) {
         let tx = x + if sel { 18.0 } else { 16.0 } * z;
         let tw = (x + w - tx - 4.0 * z).max(24.0);
         let alpha = if item.hidden { 150 } else { 255 };
-        g.draw_text_aligned(
+        let highlights = app
+            .core
+            .view
+            .highlight_ranges
+            .get(&item.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        draw_text_highlighted(
+            g,
             tx,
             y + 6.0 * z,
             tw,
@@ -714,6 +723,8 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32, use_plates: bool) {
             alpha,
             true,
             0,
+            highlights,
+            WARM.cinnabar,
         );
         let note = secondary_text(item);
         if !note.is_empty() {
@@ -790,6 +801,7 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32, use_plates: bool) {
                     hovered: false,
                     dimmed: item.hidden,
                     name: &item.name,
+                    highlight: &[],
                     is_record_only: item.kind == ItemKind::Other,
                     has_notes: !item.notes.is_empty(),
                 },
