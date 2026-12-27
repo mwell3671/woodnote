@@ -871,13 +871,23 @@ impl WinApp {
             Ok(_) => {
                 self.folio_scroll = 0.0;
                 self.layout_menu_open = false;
-                let (cx, cy, cz) =
-                    woodnote::ui::presentation::camera(self.client_w as f32, self.client_h as f32);
-                if self.core.settings.animation {
-                    self.core.camera.set_target(cx, cy);
-                    self.core.camera.set_zoom_target(cz);
+                if mode == CanvasRender::BranchTree {
+                    if self.core.settings.animation {
+                        self.fit_overview_smooth();
+                    } else {
+                        self.fit_overview();
+                    }
                 } else {
-                    self.core.camera.jump_to(cx, cy, cz);
+                    let (cx, cy, cz) = woodnote::ui::presentation::camera(
+                        self.client_w as f32,
+                        self.client_h as f32,
+                    );
+                    if self.core.settings.animation {
+                        self.core.camera.set_target(cx, cy);
+                        self.core.camera.set_zoom_target(cz);
+                    } else {
+                        self.core.camera.jump_to(cx, cy, cz);
+                    }
                 }
                 self.set_status(format!("画布样式：{}", mode.label()), false);
                 self.ensure_timer();
