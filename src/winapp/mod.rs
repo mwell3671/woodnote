@@ -7,6 +7,7 @@ mod paper;
 mod paper_fan;
 mod paper_folio;
 mod plates;
+mod search_results;
 pub use menu::PopupMenu;
 mod render;
 
@@ -294,6 +295,8 @@ pub struct WinApp {
     pub dragging_scroll: Option<f32>,
     pub branch_slider_drag: bool,
     pub folio_scroll: f32,
+    /// Logical scroll offset of the transient unified search-results page only.
+    pub search_scroll: f32,
     pub last_fold_click: Option<Instant>,
     pub branch_slider_rect: UiRect,
     pub node_screen: HashMap<String, (f32, f32, f32, f32)>,
@@ -508,6 +511,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         dragging_scroll: None,
         branch_slider_drag: false,
         folio_scroll: 0.0,
+        search_scroll: 0.0,
         last_fold_click: None,
         branch_slider_rect: (0.0, 0.0, 0.0, 0.0),
         node_screen: HashMap::new(),

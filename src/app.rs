@@ -235,6 +235,27 @@ impl App {
         }
     }
 
+    pub fn item_category_color(&self, item: &AppItem) -> usize {
+        let mut cur = self
+            .catalog
+            .get(&item.id)
+            .map(|it| it.folder_id.clone())
+            .unwrap_or_else(|| item.folder_id.clone());
+        for _ in 0..=self.folders.folders.len() {
+            let Some(folder) = self.folders.get(&cur) else {
+                break;
+            };
+            if folder.parent_id == ROOT {
+                return folder.position.max(0) as usize;
+            }
+            if folder.parent_id.is_empty() {
+                break;
+            }
+            cur = folder.parent_id.clone();
+        }
+        0
+    }
+
     pub fn manual_layout(&self) -> bool {
         !self.manual.is_empty()
     }
@@ -281,6 +302,13 @@ impl App {
     }
 
     fn apply_layout(&mut self, keep_motion: bool) {
+        if self.view.query_active {
+            // Canvas search is a transient result page: persistent folding/manual/camera state
+            // is left untouched and the regular layout is rebuilt when the query is cleared.
+            self.layout = Layout::default();
+            self.jelly = None;
+            return;
+        }
         let initial = self.is_initial_grouping();
         let render = self.settings.canvas_render;
         self.layout = {
@@ -2058,10 +2086,16 @@ mod tests {
             }
 
             app.set_query("Tool cat05 1");
-            assert_in_mode(&app, mode);
+            assert!(app.view.query_active);
+            assert!(
+                app.layout.nodes.is_empty(),
+                "{mode:?} search must use the transient unified results page"
+            );
             app.set_query("zzzz_no_match_99999");
-            assert_in_mode(&app, mode);
+            assert!(app.view.query_active);
+            assert!(app.layout.nodes.is_empty());
             app.set_query("");
+            assert!(!app.view.query_active);
             assert_in_mode(&app, mode);
 
             let before_preset: Vec<_> = app.layout.nodes.iter().map(|n| n.rect()).collect();
@@ -2309,6 +2343,68 @@ mod tests {
         assert_eq!(app.first_launchable_search_key(), None);
         assert_eq!(app.search_enter_key(None), None);
         assert_eq!(app.search_status_line(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canvas_search_layout_is_transient_and_clearing_restores_state() {
+        let dir = tmpdir("search_canvas_restore");
+        let mut app = App::load(&dir).unwrap();
+        for (id, name, folder, target) in [
+            ("wx", "微信", "cat04", r"C:\demo\weixin.exe"),
+            ("yy", "网易云音乐", "cat05", r"C:\demo\cloudmusic.exe"),
+            ("qq", "QQ音乐", "cat05", r"C:\demo\qqmusic.exe"),
+        ] {
+            let mut it = sample(id, name, folder);
+            it.pinned = false;
+            it.target = target.into();
+            app.catalog.insert_or_replace(it);
+        }
+        app.save_catalog().unwrap();
+        app.set_view(ViewMode::Canvas).unwrap();
+        app.canvas_collapsed.remove("cat04");
+        app.save_canvas_state().unwrap();
+        app.rebuild(false);
+        app.camera.x = 37.0;
+        app.camera.y = -12.0;
+        app.camera.zoom = 1.0;
+        app.manual.set("wx", 111.0, 222.0);
+        app.save_manual().unwrap();
+        for render in [
+            CanvasRender::PaperFolio,
+            CanvasRender::PaperColumns,
+            CanvasRender::BranchTree,
+        ] {
+            let _ = app.set_canvas_render(render).unwrap();
+            assert_eq!(app.settings.canvas_render, render);
+            let collapsed = app.canvas_collapsed.clone();
+            let nodes = app.layout.nodes.clone();
+            let edges = app.layout.edges.clone();
+            let manual = app.manual.clone();
+            let state_bytes = std::fs::read(&app.paths.layouts).unwrap();
+            let collapsed_file = std::fs::read(&app.paths.canvas_state).unwrap_or_default();
+            app.set_query("wx");
+            assert!(app.view.query_active);
+            assert!(app.layout.nodes.is_empty(), "{render:?} must use transient search page");
+            assert_eq!(app.canvas_collapsed, collapsed);
+            assert_eq!(app.manual, manual);
+            assert_eq!(app.camera.x, 37.0);
+            assert_eq!(app.camera.y, -12.0);
+            assert_eq!(app.camera.zoom, 1.0);
+            assert_eq!(std::fs::read(&app.paths.layouts).unwrap(), state_bytes);
+            assert_eq!(
+                std::fs::read(&app.paths.canvas_state).unwrap_or_default(),
+                collapsed_file
+            );
+            app.set_query("");
+            assert!(!app.view.query_active);
+            assert_eq!(app.layout.nodes, nodes, "{render:?}");
+            assert_eq!(app.layout.edges, edges, "{render:?}");
+            assert_eq!(app.canvas_collapsed, collapsed);
+            assert_eq!(app.manual, manual);
+            assert_eq!(app.camera.x, 37.0);
+            assert_eq!(app.camera.y, -12.0);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

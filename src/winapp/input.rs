@@ -204,7 +204,9 @@ impl WinApp {
     pub fn on_search_changed(&mut self) {
         let text = window_text(self.search_hwnd);
         self.core.set_query(&text);
+        self.search_scroll = 0.0;
         self.selected = self.core.first_launchable_search_key();
+        self.ensure_search_selection_visible();
         self.ensure_timer();
         self.invalidate();
     }
@@ -212,6 +214,7 @@ impl WinApp {
     fn clear_search_and_focus_main(&mut self) {
         set_text(self.search_hwnd, "");
         self.core.set_query("");
+        self.search_scroll = 0.0;
         self.selected = None;
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
@@ -220,14 +223,27 @@ impl WinApp {
     }
 
     fn ensure_search_selection_visible(&mut self) {
-        if self.core.settings.view != ViewMode::Outline {
-            return;
-        }
         let Some(key) = self.selected.as_deref() else {
             return;
         };
-        if let Some(row_idx) = self.core.rows.iter().position(|row| row.key == key) {
-            self.ensure_visible_row(row_idx);
+        if self.core.settings.view == ViewMode::Outline {
+            if let Some(row_idx) = self.core.rows.iter().position(|row| row.key == key) {
+                self.ensure_visible_row(row_idx);
+            }
+        } else if self.core.view.query_active {
+            let keys = self.core.search_result_keys();
+            if let Some(index) = keys.iter().position(|candidate| candidate == key) {
+                let page = woodnote::ui::search_results::sheet(
+                    self.client_w as f32,
+                    self.client_h as f32,
+                );
+                self.search_scroll = woodnote::ui::search_results::reveal_scroll(
+                    index,
+                    keys.len(),
+                    page.rows_height(),
+                    self.search_scroll,
+                );
+            }
         }
     }
 
@@ -1082,7 +1098,30 @@ impl WinApp {
         outline_target_from_hits(&self.outline_hits, y, dragged_key, tree)
     }
 
+    fn search_result_at(&self, x: f32, y: f32) -> Option<String> {
+        if !self.core.view.query_active {
+            return None;
+        }
+        let catalog = self.core.active_catalog();
+        self.core
+            .view
+            .ranked_items
+            .iter()
+            .filter_map(|&index| catalog.items.get(index))
+            .find(|item| {
+                self.node_screen
+                    .get(&item.id)
+                    .is_some_and(|&(rx, ry, rw, rh)| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh)
+            })
+            .map(|item| item.id.clone())
+    }
+
     fn canvas_node_at(&self, x: f32, y: f32) -> Option<(String, LayoutKind)> {
+        if self.core.view.query_active {
+            return self
+                .search_result_at(x, y)
+                .map(|key| (key, LayoutKind::App));
+        }
         let order = self.visual_order();
         let kinds: Vec<LayoutKind> = self.core.layout.nodes.iter().map(|n| n.kind).collect();
         let rects: Vec<Option<(f32, f32, f32, f32)>> = self
@@ -1907,6 +1946,11 @@ impl WinApp {
                 if my < super::CANVAS_CLIP_TOP || my > view_bottom {
                     return;
                 }
+                if self.core.view.query_active {
+                    self.selected = self.search_result_at(mx, my);
+                    self.invalidate();
+                    return;
+                }
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
                     self.selected = Some(key.clone());
                     let is_top_folder = self
@@ -2321,6 +2365,14 @@ impl WinApp {
                 }
             }
             ViewMode::Canvas => {
+                if self.core.view.query_active {
+                    if let Some(key) = self.search_result_at(mx, my) {
+                        self.selected = Some(key);
+                        self.activate_search_result();
+                        self.invalidate();
+                    }
+                    return;
+                }
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
                     if kind == LayoutKind::Folder {
                         if self.core.settings.canvas_render == CanvasRender::PaperColumns {
@@ -2393,6 +2445,20 @@ impl WinApp {
         let my = pt.y as f32 / self.ui_scale;
         if self.core.settings.view == ViewMode::Outline {
             self.scroll = (self.scroll - delta / 120.0 * 100.0).clamp(0.0, self.outline_scroll_max);
+            self.invalidate();
+            return;
+        }
+        if self.core.view.query_active {
+            let page = woodnote::ui::search_results::sheet(
+                self.client_w as f32,
+                self.client_h as f32,
+            );
+            self.search_scroll = woodnote::ui::search_results::scroll_by_rows(
+                self.search_scroll,
+                delta / 120.0,
+                self.core.view.ranked_items.len(),
+                page.rows_height(),
+            );
             self.invalidate();
             return;
         }

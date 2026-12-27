@@ -5,5 +5,6 @@ pub mod outline;
 pub mod physics;
 pub mod presentation;
 mod repel;
+pub mod search_results;
 pub mod theme;
 pub mod viewport;

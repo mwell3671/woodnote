@@ -275,7 +275,8 @@ impl WinApp {
     }
 
     fn scene_can_be_cached(&self) -> bool {
-        !self.core.camera.is_active()
+        !self.core.view.query_active
+            && !self.core.camera.is_active()
             && self
                 .core
                 .jelly

@@ -1467,6 +1467,10 @@ impl WinApp {
 
     // ---------------------------------------------------------------- living overview & fan
     pub(super) fn draw_canvas_v2(&mut self, w: f32, h: f32, use_plates: bool) {
+        if self.core.view.query_active {
+            super::search_results::draw(self, w, h);
+            return;
+        }
         let render = self.core.settings.canvas_render;
         if render == CanvasRender::PaperColumns {
             self.draw_columns_canvas_v2(w, h, use_plates);
