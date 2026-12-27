@@ -187,7 +187,19 @@ pub fn copy_unicode_text(text: &str) -> Result<(), String> {
     let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = units.len() * std::mem::size_of::<u16>();
     unsafe {
-        OpenClipboard(None).map_err(|e| format!("无法打开剪贴板：{e}"))?;
+        let mut opened = false;
+        for attempt in 0..5 {
+            if OpenClipboard(None).is_ok() {
+                opened = true;
+                break;
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        if !opened {
+            return Err("无法打开剪贴板（正被其他程序占用），请稍后再试".into());
+        }
         let outcome = (|| -> Result<(), String> {
             EmptyClipboard().map_err(|e| format!("无法清空剪贴板：{e}"))?;
             let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes)
@@ -222,9 +234,13 @@ pub fn open_location(item: &AppItem) -> Result<(), String> {
         };
     }
     if item.kind == ItemKind::Other {
-        return shell_execute("ms-settings:installed-apps", None, None);
+        return open_system_apps_settings();
     }
     Err("这个条目没有可直接打开的文件位置".into())
+}
+
+pub fn open_system_apps_settings() -> Result<(), String> {
+    shell_execute("ms-settings:installed-apps", None, None)
 }
 
 #[cfg(test)]

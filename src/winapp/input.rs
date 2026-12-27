@@ -871,11 +871,15 @@ impl WinApp {
         let Some(it) = self.core.item(key).cloned() else {
             return;
         };
-        let result = if it.kind == ItemKind::Other {
-            woodnote::launch::open_location(&it)
-        } else {
-            woodnote::launch::launch(&it)
-        };
+        if it.kind == ItemKind::Other {
+            if woodnote::launch::file_location(&it).is_some() {
+                self.open_selected_location(key);
+            } else {
+                self.view_system_apps(key);
+            }
+            return;
+        }
+        let result = woodnote::launch::launch(&it);
         match result {
             Ok(()) => self.set_status(format!("已启动 {}", it.name), false),
             Err(e) => {
@@ -899,9 +903,37 @@ impl WinApp {
         let Some(it) = self.core.item(key).cloned() else {
             return;
         };
-        match woodnote::launch::open_location(&it) {
-            Ok(()) => self.set_status(format!("已打开 {} 的位置", it.name), false),
-            Err(e) => self.set_status(e, true),
+        match woodnote::launch::open_in_explorer(&it) {
+            Ok(()) => self.set_status(format!("已在资源管理器中打开 {} 所在位置", it.name), false),
+            Err(e) => self.set_status(format!("无法打开 {} 所在位置：{e}", it.name), true),
+        }
+        self.invalidate();
+    }
+
+    fn view_system_apps(&mut self, key: &str) {
+        let name = self
+            .core
+            .item(key)
+            .map(|it| it.name.clone())
+            .unwrap_or_else(|| "此条目".into());
+        match woodnote::launch::open_system_apps_settings() {
+            Ok(()) => self.set_status(
+                format!("{name} 没有普通本地路径（仅安装记录），已在系统安装列表中打开"),
+                false,
+            ),
+            Err(e) => {
+                self.set_status(format!("无法打开系统安装列表：{e}"), true);
+                let msg = wide(&format!("无法为「{name}」打开系统安装列表。\n\n{e}"));
+                let cap = wide("木笺");
+                unsafe {
+                    let _ = MessageBoxW(
+                        Some(self.hwnd),
+                        PCWSTR(msg.as_ptr()),
+                        PCWSTR(cap.as_ptr()),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                }
+            }
         }
         self.invalidate();
     }
@@ -2631,28 +2663,23 @@ impl WinApp {
             }
             C::Exit => self.modal = Some(Modal::CloseConfirm),
             C::Launch(key) => {
-                if self
-                    .core
-                    .item(&key)
-                    .is_some_and(|it| it.kind == ItemKind::Other)
-                {
-                    self.open_selected_location(&key);
-                } else {
-                    self.launch_item_by_id(&key);
-                }
+                self.launch_item_by_id(&key);
             }
+            C::ViewSystemApps(key) => self.view_system_apps(&key),
             C::CopyPath(key) => {
-                if let Some(item) = self.core.item(&key) {
-                    match woodnote::launch::copy_location_text(item) {
+                if let Some(item) = self.core.item(&key).cloned() {
+                    match woodnote::launch::copy_location_text(&item) {
                         Ok((kind, _)) => {
                             let noun = if kind == woodnote::launch::LocationKind::Directory {
                                 "文件夹地址"
                             } else {
                                 "文件地址"
                             };
-                            self.set_status(format!("已复制{noun}"), false);
+                            self.set_status(format!("已复制 {} 的{noun}", item.name), false);
                         }
-                        Err(e) => self.set_status(e, true),
+                        Err(e) => {
+                            self.set_status(format!("无法复制 {} 的文件地址：{e}", item.name), true)
+                        }
                     }
                 }
             }
@@ -2798,6 +2825,20 @@ impl WinApp {
         let Some(items) = self.context_menu_items(&key, kind) else {
             return;
         };
+        if kind == LayoutKindOrRow::App {
+            if let Some(it) = self.core.item(&key) {
+                if woodnote::launch::file_location(it).is_none() {
+                    let reason = if it.kind == ItemKind::StoreApp {
+                        "商店应用没有普通本地 exe 路径，复制/打开位置已禁用"
+                    } else if it.kind == ItemKind::Other {
+                        "仅保留安装记录，未找到现存的本地文件路径；可从菜单进入系统安装列表"
+                    } else {
+                        "目标文件当前不在磁盘上（可能已移动或卸载），复制/打开位置已禁用"
+                    };
+                    self.set_status(reason, false);
+                }
+            }
+        }
         let _ = hwnd;
         self.open_menu(items, (mx + 2.0, my + 2.0));
         self.ensure_timer();
@@ -3066,15 +3107,26 @@ fn build_context_menu(
     if kind == LayoutKindOrRow::App {
         let item = item?;
         let mut items = Vec::new();
-        if item.kind == ItemKind::Other {
-            items.push(MenuItem::item("打开所在位置", C::Launch(key.clone())));
+        if item.kind == ItemKind::Other && !located {
+            items.push(MenuItem::item(
+                "在系统安装列表中查看",
+                C::ViewSystemApps(key.clone()),
+            ));
         } else if item.launchable() {
             items.push(MenuItem::item("启动", C::Launch(key.clone())).shortcut("Enter"));
         }
-        items.push(MenuItem::item("复制文件地址", C::CopyPath(key.clone())).enabled_if(located));
-        items.push(
-            MenuItem::item("打开文件所在位置", C::OpenLocation(key.clone())).enabled_if(located),
-        );
+        let copy_label = if located {
+            "复制文件地址"
+        } else {
+            "复制文件地址（无本地路径）"
+        };
+        let open_label = if located {
+            "打开文件所在位置"
+        } else {
+            "打开文件所在位置（无本地路径）"
+        };
+        items.push(MenuItem::item(copy_label, C::CopyPath(key.clone())).enabled_if(located));
+        items.push(MenuItem::item(open_label, C::OpenLocation(key.clone())).enabled_if(located));
         items.push(MenuItem::separator());
         items.push(MenuItem::item("编辑备注…", C::EditNotes(key.clone())).shortcut("F2"));
         items.push(MenuItem::submenu(
@@ -3142,6 +3194,80 @@ mod tests {
     use woodnote::model::{AppItem, ItemKind};
     use woodnote::ui::outline::{build_outline, OutlineRow, RowKind};
     use woodnote::view::{build_view, ViewOptions};
+
+    #[test]
+    fn context_menu_path_actions_have_honest_labels_and_commands() {
+        use super::super::menu::MenuCommand as C;
+        let make_item = |kind: ItemKind, target: &str| AppItem {
+            id: "m".into(),
+            kind,
+            name: "M".into(),
+            folder_id: "cat01".into(),
+            target: target.into(),
+            args: String::new(),
+            notes: String::new(),
+            hidden: false,
+            pinned: false,
+            folder_locked: false,
+            status: "normal".into(),
+            version: String::new(),
+            publisher: String::new(),
+            source: "test".into(),
+        };
+        let exe = make_item(ItemKind::Exe, "C:\\real\\app.exe");
+        let m = build_context_menu(
+            "app-1",
+            LayoutKindOrRow::App,
+            Some(&exe),
+            true,
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert_eq!(m[0].label, "启动");
+        assert!(m[0].enabled);
+        assert_eq!(m[0].command, Some(C::Launch("app-1".into())));
+        assert_eq!(m[1].label, "复制文件地址");
+        assert!(m[1].enabled);
+        assert_eq!(m[1].command, Some(C::CopyPath("app-1".into())));
+        assert_eq!(m[2].label, "打开文件所在位置");
+        assert!(m[2].enabled);
+        assert_eq!(m[2].command, Some(C::OpenLocation("app-1".into())));
+
+        let m_missing = build_context_menu(
+            "app-1",
+            LayoutKindOrRow::App,
+            Some(&exe),
+            false,
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert_eq!(m_missing[1].label, "复制文件地址（无本地路径）");
+        assert!(!m_missing[1].enabled);
+        assert_eq!(m_missing[2].label, "打开文件所在位置（无本地路径）");
+        assert!(!m_missing[2].enabled);
+        assert!(m_missing.iter().all(|i| i.label != "打开所在位置"));
+
+        let other = make_item(ItemKind::Other, "ARP\\Uninstall");
+        let mo = build_context_menu(
+            "other-1",
+            LayoutKindOrRow::App,
+            Some(&other),
+            false,
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert_eq!(mo[0].label, "在系统安装列表中查看");
+        assert!(mo[0].enabled);
+        assert_eq!(mo[0].command, Some(C::ViewSystemApps("other-1".into())));
+        assert!(!mo[1].enabled && !mo[2].enabled);
+        assert!(mo[0].label.contains("系统安装列表"));
+        assert!(mo
+            .iter()
+            .all(|i| i.command != Some(C::Launch("other-1".into()))));
+    }
 
     #[test]
     fn scrolled_outline_hits_resolve_real_rows_and_matching_context_menus() {

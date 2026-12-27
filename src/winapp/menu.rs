@@ -21,6 +21,7 @@ pub enum MenuCommand {
     Exit,
     Launch(String),
     OpenLocation(String),
+    ViewSystemApps(String),
     CopyPath(String),
     EditNotes(String),
     ToggleItemHidden(String),
