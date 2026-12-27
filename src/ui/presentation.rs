@@ -1,7 +1,9 @@
 //! Presentation pass for the approved two-wing overview. Physics and rendering both work from
 //! these real node rectangles; only the resting coordinates of a fully gathered overview are set.
 use crate::folders::ROOT;
-use crate::settings::{CanvasDirection, CanvasMode, CanvasPreset, CanvasStyle, ViewMode};
+use crate::settings::{
+    CanvasDirection, CanvasMode, CanvasPreset, CanvasRender, CanvasStyle, ViewMode,
+};
 use crate::ui::layout::{Layout, LayoutKind};
 
 pub const STAGE_W: f32 = 1240.0;
@@ -13,6 +15,34 @@ pub const CARD_W: f32 = 336.0;
 pub const CARD_H: f32 = 82.0;
 pub const LEFT_TOPS: [f32; 5] = [152.0, 251.0, 350.0, 449.0, 548.0];
 pub const RIGHT_TOPS: [f32; 5] = [164.0, 263.0, 362.0, 461.0, 560.0];
+
+// Dense semantic zoom: a compact ink seal over ten (or eleven, with a real scan's extra
+// protected bucket) paper columns. These are real node rectangles used by hit-testing and
+// by the existing Jelly springs, not a paint-only mock layered over the live map.
+pub const DENSE_ROOT_RECT: (f32, f32, f32, f32) = (540.0, 70.0, 160.0, 110.0);
+pub const DENSE_COL_TOP: f32 = 194.0;
+pub const DENSE_COL_W: f32 = 96.0;
+pub const DENSE_HEAD_H: f32 = 27.0;
+pub const DENSE_SLIP_H: f32 = 10.3;
+pub const DENSE_SLIP_GAP: f32 = 0.6;
+pub const DENSE_SLIP_W: f32 = 85.4;
+pub const DENSE_SLIP_DX: f32 = 5.3;
+pub const DENSE_FIRST_SLIP_Y: f32 = 224.0;
+pub const DENSE_MIN_NODES: usize = 150;
+pub const DENSE_COLUMN_X: [f32; 10] = [
+    32.0, 143.0, 254.0, 365.0, 476.0, 668.0, 779.0, 890.0, 1001.0, 1112.0,
+];
+
+fn dense_column_x(count: usize, index: usize) -> f32 {
+    if count == 10 {
+        DENSE_COLUMN_X[index]
+    } else if count > 1 {
+        let step = (STAGE_W - 64.0 - DENSE_COL_W) / (count - 1) as f32;
+        32.0 + index as f32 * step
+    } else {
+        32.0
+    }
+}
 
 fn qualifies(layout: &Layout, view: ViewMode, mode: CanvasMode, preset: CanvasPreset) -> bool {
     view == ViewMode::Canvas
@@ -42,17 +72,248 @@ fn rebuild_bounds(layout: &mut Layout) {
     }
 }
 
-/// The first run's 10 gathered categories sit as two wings around the ink seal. Any expanded
-/// branch, search, manual arrangement, side preset or differently shaped tree is left alone.
+pub const FOLIO_RECT: (f32, f32, f32, f32) = (776.0, 128.0, 416.0, 514.0);
+pub const RAIL_X: f32 = 48.0;
+pub const RAIL_FIRST_Y: f32 = 128.0;
+pub const RAIL_STEP: f32 = 60.0;
+pub const RAIL_W: f32 = 350.0;
+pub const RAIL_H: f32 = 52.0;
+pub const FOLIO_ROW_X: f32 = 807.8;
+pub const FOLIO_ROW_Y: f32 = 208.5;
+pub const FOLIO_ROW_W: f32 = 360.4;
+pub const FOLIO_ROW_H: f32 = 52.0;
+
+fn expanded_top_levels(layout: &Layout) -> impl Iterator<Item = &crate::ui::layout::LayoutNode> {
+    layout
+        .nodes
+        .iter()
+        .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1 && n.expanded)
+}
+
+fn dense_qualifies(
+    layout: &Layout,
+    view: ViewMode,
+    mode: CanvasMode,
+    preset: CanvasPreset,
+) -> bool {
+    if view != ViewMode::Canvas
+        || mode != CanvasMode::Life
+        || preset != CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel)
+        || layout.nodes[0].kind != LayoutKind::Root
+    {
+        return false;
+    }
+    let columns = layout
+        .nodes
+        .iter()
+        .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
+        .count();
+    (10..=12).contains(&columns)
+        && expanded_top_levels(layout).count() >= 2
+        && layout.nodes.iter().any(|n| n.kind == LayoutKind::App)
+}
+
+fn folio_qualifies(
+    layout: &Layout,
+    view: ViewMode,
+    mode: CanvasMode,
+    preset: CanvasPreset,
+) -> bool {
+    if view != ViewMode::Canvas
+        || mode != CanvasMode::Life
+        || preset != CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel)
+        || layout.nodes[0].kind != LayoutKind::Root
+    {
+        return false;
+    }
+    let columns = layout
+        .nodes
+        .iter()
+        .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
+        .count();
+    (10..=12).contains(&columns) && expanded_top_levels(layout).count() == 1
+}
+
+fn apply_folio(layout: &mut Layout) {
+    let (rx, ry, rw, rh) = ROOT_RECT;
+    layout.nodes[0].x = rx;
+    layout.nodes[0].y = ry;
+    layout.nodes[0].w = rw;
+    layout.nodes[0].h = rh;
+    let columns: Vec<(usize, bool)> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
+        .map(|(i, n)| (i, n.expanded))
+        .collect();
+    let mut rail_slot = 0usize;
+    for (idx, expanded) in columns {
+        if expanded {
+            let (x, y, w, h) = FOLIO_RECT;
+            layout.nodes[idx].x = x;
+            layout.nodes[idx].y = y;
+            layout.nodes[idx].w = w;
+            layout.nodes[idx].h = h;
+        } else {
+            layout.nodes[idx].x = RAIL_X;
+            layout.nodes[idx].y = RAIL_FIRST_Y + rail_slot as f32 * RAIL_STEP;
+            layout.nodes[idx].w = RAIL_W;
+            layout.nodes[idx].h = RAIL_H;
+            rail_slot += 1;
+        }
+    }
+    let folio_key = layout
+        .nodes
+        .iter()
+        .find(|n| n.kind == LayoutKind::Folder && n.depth == 1 && n.expanded)
+        .map(|n| n.key.clone())
+        .unwrap_or_default();
+    // Only apps whose parent chain reaches the open folio without passing through a closed
+    // subfolder belong on the sheet. Anything else is given zero area so it paints nothing.
+    let belongs: Vec<bool> = layout
+        .nodes
+        .iter()
+        .map(|n| {
+            if n.kind != LayoutKind::App {
+                return false;
+            }
+            let mut parent = n.parent.clone().unwrap_or_default();
+            for _ in 0..layout.nodes.len() {
+                if parent == folio_key {
+                    return true;
+                }
+                let Some(p) = layout.nodes.iter().find(|x| x.key == parent) else {
+                    return false;
+                };
+                if !p.expanded {
+                    return false;
+                }
+                parent = p.parent.clone().unwrap_or_default();
+            }
+            false
+        })
+        .collect();
+    let mut row = 0usize;
+    for (i, node) in layout.nodes.iter_mut().enumerate() {
+        match node.kind {
+            LayoutKind::Folder if node.depth > 1 => {
+                node.x = FOLIO_RECT.0 + 36.0;
+                node.y = FOLIO_RECT.1 + 40.0;
+                node.w = 0.0;
+                node.h = 0.0;
+            }
+            LayoutKind::App if belongs[i] => {
+                node.x = FOLIO_ROW_X;
+                node.y = FOLIO_ROW_Y + row as f32 * FOLIO_ROW_H;
+                node.w = FOLIO_ROW_W;
+                node.h = FOLIO_ROW_H;
+                row += 1;
+            }
+            LayoutKind::App => {
+                node.w = 0.0;
+                node.h = 0.0;
+            }
+            _ => {}
+        }
+    }
+    for edge in &mut layout.edges {
+        edge.route.clear();
+    }
+    rebuild_bounds(layout);
+}
+
+fn apply_dense(layout: &mut Layout) {
+    let (rx, ry, rw, rh) = DENSE_ROOT_RECT;
+    layout.nodes[0].x = rx;
+    layout.nodes[0].y = ry;
+    layout.nodes[0].w = rw;
+    layout.nodes[0].h = rh;
+    let columns: Vec<(usize, String)> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
+        .map(|(i, n)| (i, n.key.clone()))
+        .collect();
+    for (order, (idx, _)) in columns.iter().enumerate() {
+        layout.nodes[*idx].x = dense_column_x(columns.len(), order);
+        layout.nodes[*idx].y = DENSE_COL_TOP;
+        layout.nodes[*idx].w = DENSE_COL_W;
+        layout.nodes[*idx].h = DENSE_HEAD_H;
+    }
+    // Flatten nested folders into their top-level column. The structural folder node keeps a
+    // zero-area anchor so Jelly can still carry its children, but it paints no card of its own.
+    let mut row = vec![0usize; columns.len()];
+    let top_keys: std::collections::HashMap<&str, usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, (_, k))| (k.as_str(), i))
+        .collect();
+    for i in 0..layout.nodes.len() {
+        let node = &layout.nodes[i];
+        if node.kind == LayoutKind::Folder && node.depth > 1 {
+            let parent = node.parent.clone().unwrap_or_default();
+            let col = top_keys.get(parent.as_str()).copied().unwrap_or(0);
+            layout.nodes[i].x = dense_column_x(columns.len(), col) + DENSE_COL_W * 0.5;
+            layout.nodes[i].y = DENSE_COL_TOP + DENSE_HEAD_H * 0.5;
+            layout.nodes[i].w = 0.0;
+            layout.nodes[i].h = 0.0;
+        }
+    }
+    for i in 0..layout.nodes.len() {
+        if layout.nodes[i].kind != LayoutKind::App {
+            continue;
+        }
+        let mut parent = layout.nodes[i].parent.clone().unwrap_or_default();
+        let mut top = None;
+        for _ in 0..layout.nodes.len() {
+            if let Some(&col) = top_keys.get(parent.as_str()) {
+                top = Some(col);
+                break;
+            }
+            let Some(p) = layout.nodes.iter().find(|n| n.key == parent) else {
+                break;
+            };
+            parent = p.parent.clone().unwrap_or_default();
+        }
+        let Some(col) = top else { continue };
+        let slot = row[col];
+        row[col] += 1;
+        layout.nodes[i].x = dense_column_x(columns.len(), col) + DENSE_SLIP_DX;
+        layout.nodes[i].y = DENSE_FIRST_SLIP_Y + slot as f32 * (DENSE_SLIP_H + DENSE_SLIP_GAP);
+        layout.nodes[i].w = DENSE_SLIP_W;
+        layout.nodes[i].h = DENSE_SLIP_H;
+    }
+    for edge in &mut layout.edges {
+        edge.route.clear();
+    }
+    rebuild_bounds(layout);
+}
+
+/// Presentation coordinates are chosen only for the approved resting compositions. Any search,
+/// manual arrangement, side preset or in-between tree falls through to the existing fan layout.
 pub fn apply(
     layout: &mut Layout,
     view: ViewMode,
     mode: CanvasMode,
     preset: CanvasPreset,
+    render: CanvasRender,
     manual: bool,
     searching: bool,
 ) -> bool {
-    if manual || searching || !qualifies(layout, view, mode, preset) {
+    if manual || searching || render != CanvasRender::Paper {
+        return false;
+    }
+    if dense_qualifies(layout, view, mode, preset) {
+        apply_dense(layout);
+        return true;
+    }
+    if folio_qualifies(layout, view, mode, preset) {
+        apply_folio(layout);
+        return true;
+    }
+    if !qualifies(layout, view, mode, preset) {
         return false;
     }
     let (x, y, w, h) = ROOT_RECT;
@@ -97,6 +358,28 @@ pub fn active(layout: &Layout) -> bool {
         })
 }
 
+pub fn folio_active(layout: &Layout) -> bool {
+    layout.nodes[0].kind == LayoutKind::Root
+        && layout
+            .nodes
+            .iter()
+            .any(|n| n.kind == LayoutKind::Folder && (n.x, n.y, n.w, n.h) == FOLIO_RECT)
+}
+
+pub fn dense_active(layout: &Layout) -> bool {
+    layout.nodes[0].kind == LayoutKind::Root
+        && (
+            layout.nodes[0].x,
+            layout.nodes[0].y,
+            layout.nodes[0].w,
+            layout.nodes[0].h,
+        ) == DENSE_ROOT_RECT
+        && layout
+            .nodes
+            .iter()
+            .any(|n| n.kind == LayoutKind::App && n.y == DENSE_FIRST_SLIP_Y && n.h == DENSE_SLIP_H)
+}
+
 /// At the base 1240×760 size the design coordinates map 1:1. Larger windows keep the
 /// composition at its authored size and centre it in the client area.
 pub fn camera(w: f32, h: f32) -> (f32, f32, f32) {
@@ -106,6 +389,293 @@ pub fn camera(w: f32, h: f32) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::Catalog;
+    use crate::folders::FolderTree;
+    use crate::layout::NodeSizes;
+    use crate::model::{AppItem, ItemKind};
+    use crate::ui::layout::compute_layout_with_options;
+    use crate::view::{build_view, ViewOptions};
+    use std::collections::HashSet;
+
+    fn dense_217() -> Layout {
+        let mut tree = FolderTree::default_tree();
+        let nested = tree.create("cat02", "嵌套目录").unwrap();
+        let mut catalog = Catalog::new();
+        let mut serial = 0usize;
+        for (folder, count) in [
+            ("cat01", 28usize),
+            ("cat02", 14),
+            ("cat03", 11),
+            ("cat04", 9),
+            ("cat05", 26),
+            ("cat06", 15),
+            ("cat07", 12),
+            ("cat08", 22),
+            ("cat09", 37),
+            ("inbox", 43),
+        ] {
+            for i in 0..count {
+                let fid = if folder == "cat02" && i < 8 {
+                    nested.as_str()
+                } else {
+                    folder
+                };
+                catalog.items.push(AppItem {
+                    id: format!("dense217-{serial:03}"),
+                    kind: ItemKind::Exe,
+                    name: format!("Ledger App {serial:03}"),
+                    folder_id: fid.to_string(),
+                    target: r"C:\Demo\ledger.exe".into(),
+                    args: String::new(),
+                    notes: String::new(),
+                    hidden: false,
+                    pinned: true,
+                    folder_locked: false,
+                    status: "normal".into(),
+                    version: String::new(),
+                    publisher: String::new(),
+                    source: "dense fixture".into(),
+                });
+                serial += 1;
+            }
+        }
+        assert_eq!(serial, 217);
+        let view = build_view(&catalog, &tree, &ViewOptions::default());
+        compute_layout_with_options(
+            &catalog,
+            &tree,
+            &view,
+            &HashSet::new(),
+            CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel),
+            &NodeSizes::default(),
+        )
+    }
+
+    fn present_dense(layout: &mut Layout) -> bool {
+        apply(
+            layout,
+            ViewMode::Canvas,
+            CanvasMode::Life,
+            CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel),
+            CanvasRender::Paper,
+            false,
+            false,
+        )
+    }
+
+    #[test]
+    fn dense_217_flattens_into_ten_columns_without_moving_any_app_outside_the_stage() {
+        let mut layout = dense_217();
+        let total = layout.nodes.len();
+        assert!(present_dense(&mut layout));
+        assert_eq!(layout.nodes.len(), total, "no physical node is dropped");
+        assert!(dense_active(&layout));
+        let columns: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
+            .collect();
+        assert_eq!(columns.len(), 10);
+        let expected = [
+            (28usize, 37),
+            (14, 28),
+            (11, 23),
+            (9, 20),
+            (26, 33),
+            (15, 37),
+            (12, 21),
+            (22, 37),
+            (37, 35),
+            (43, 19),
+        ];
+        for (i, column) in columns.iter().enumerate() {
+            assert_eq!(column.x, DENSE_COLUMN_X[i]);
+            assert_eq!(
+                (column.y, column.w, column.h),
+                (DENSE_COL_TOP, DENSE_COL_W, DENSE_HEAD_H)
+            );
+            let apps = layout
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.kind == LayoutKind::App && n.x >= column.x && n.x < column.x + DENSE_COL_W
+                })
+                .count();
+            assert_eq!(apps, expected[i].0, "column {i}");
+            assert!(column.x + DENSE_COL_W <= 1208.0);
+        }
+        let apps: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.kind == LayoutKind::App)
+            .collect();
+        assert_eq!(apps.len(), 217);
+        for app in &apps {
+            assert!((app.w, app.h) == (DENSE_SLIP_W, DENSE_SLIP_H));
+            assert!(
+                app.x >= 32.0 && app.x + app.w <= 1208.0,
+                "app leaves stage: {app:?}"
+            );
+            assert!(
+                app.y >= DENSE_FIRST_SLIP_Y && app.y + app.h < 728.0,
+                "app leaves body: {app:?}"
+            );
+            assert!(app.x >= DENSE_SLIP_DX);
+        }
+        assert_eq!(layout.min_x, 32.0);
+        assert!(layout.max_x <= 1208.0);
+        assert!(layout.max_y < 728.0);
+    }
+
+    #[test]
+    fn dense_217_nodes_are_pairwise_disjoint_and_branches_do_not_enter_other_cards() {
+        let mut layout = dense_217();
+        assert!(present_dense(&mut layout));
+        let visible: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.w > 0.0 && n.h > 0.0)
+            .collect();
+        for (i, a) in visible.iter().enumerate() {
+            for b in visible.iter().skip(i + 1) {
+                let overlap =
+                    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                assert!(!overlap, "overlap: {a:?} / {b:?}");
+            }
+        }
+        let root = &layout.nodes[0];
+        let columns: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.kind == LayoutKind::Folder && n.depth == 1)
+            .collect();
+        for col in &columns {
+            let target = (col.x + col.w * 0.5, col.y);
+            let start = if target.0 < STAGE_W * 0.5 {
+                (548.0, 170.0)
+            } else if target.0 > STAGE_W * 0.5 {
+                (692.0, 170.0)
+            } else {
+                (620.0, 180.0)
+            };
+            let c1 = (
+                start.0 + (target.0 - start.0) * 0.30,
+                if start.1 == 170.0 { 150.0 } else { start.1 },
+            );
+            let c2 = (start.0 + (target.0 - start.0) * 0.72, c1.1);
+            for step in 0..=100 {
+                let t = step as f32 / 100.0;
+                let u = 1.0 - t;
+                let x = u * u * u * start.0
+                    + 3.0 * u * u * t * c1.0
+                    + 3.0 * u * t * t * c2.0
+                    + t * t * t * target.0;
+                let y = u * u * u * start.1
+                    + 3.0 * u * u * t * c1.1
+                    + 3.0 * u * t * t * c2.1
+                    + t * t * t * target.1;
+                for node in &visible {
+                    if std::ptr::eq(*node, root) || std::ptr::eq(*node, *col) {
+                        continue;
+                    }
+                    let inside =
+                        x > node.x && x < node.x + node.w && y > node.y && y < node.y + node.h;
+                    assert!(
+                        !inside,
+                        "branch to {} enters {:?} at ({x:.1},{y:.1})",
+                        col.key, node.key
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_small_or_partially_open_map_keeps_the_existing_fan_untouched() {
+        let mut layout = dense_217();
+        for node in &mut layout.nodes {
+            node.expanded = false;
+        }
+        let before: Vec<_> = layout.nodes.iter().map(|n| (n.x, n.y, n.w, n.h)).collect();
+        assert!(!present_dense(&mut layout));
+        let after: Vec<_> = layout.nodes.iter().map(|n| (n.x, n.y, n.w, n.h)).collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn single_expanded_branch_builds_folio_with_disjoint_rails_and_branch_style_opts_out() {
+        let mut layout = dense_217();
+        for n in &mut layout.nodes {
+            n.expanded = n.depth == 1 && n.key == "cat02";
+        }
+        let fan_coords: Vec<_> = layout.nodes.iter().map(|n| (n.x, n.y, n.w, n.h)).collect();
+        assert!(!apply(
+            &mut layout,
+            ViewMode::Canvas,
+            CanvasMode::Life,
+            CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel),
+            CanvasRender::Branch,
+            false,
+            false,
+        ));
+        assert!(fan_coords
+            .iter()
+            .zip(&layout.nodes)
+            .all(|(a, n)| *a == (n.x, n.y, n.w, n.h)));
+
+        assert!(apply(
+            &mut layout,
+            ViewMode::Canvas,
+            CanvasMode::Life,
+            CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel),
+            CanvasRender::Paper,
+            false,
+            false,
+        ));
+        assert!(folio_active(&layout));
+        assert!(!dense_active(&layout));
+        let visible: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.w > 0.0 && n.h > 0.0)
+            .collect();
+        for (i, a) in visible.iter().enumerate() {
+            for b in visible.iter().skip(i + 1) {
+                // The expanded folio folder IS the paper sheet its child rows sit on; every
+                // other pair (rows vs rows, rails vs folio/root/rows) must not overlap.
+                if a.kind == LayoutKind::Folder && a.expanded {
+                    continue;
+                }
+                if b.kind == LayoutKind::Folder && b.expanded {
+                    continue;
+                }
+                assert!(
+                    !(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y),
+                    "folio overlap: {a:?} / {b:?}"
+                );
+            }
+        }
+        let rails = visible
+            .iter()
+            .filter(|n| n.kind == LayoutKind::Folder && !n.expanded)
+            .count();
+        assert_eq!(rails, 9);
+        // Only cat02's directly visible items appear (its 8 nested apps belong to the
+        // collapsed nested folder node).
+        let apps: Vec<_> = visible
+            .iter()
+            .filter(|n| n.kind == LayoutKind::App)
+            .collect();
+        assert_eq!(apps.len(), 6);
+        assert!(apps
+            .iter()
+            .all(|n| n.x >= FOLIO_ROW_X && n.x + n.w <= FOLIO_RECT.0 + FOLIO_RECT.2));
+        // Every node stays inside the 1240×728 paper stage (rails + folio + rows may scroll
+        // vertically inside the folio viewport; resting layout keeps first rows in place).
+        assert!(visible
+            .iter()
+            .all(|n| n.x >= RAIL_X && n.x + n.w <= FOLIO_RECT.0 + FOLIO_RECT.2));
+    }
 
     #[test]
     fn stage_geometry_matches_the_approved_overview() {

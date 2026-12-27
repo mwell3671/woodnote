@@ -1,8 +1,11 @@
 #![allow(dead_code)]
 mod chrome;
+mod dialogs_paper;
 mod input;
 mod menu;
 mod paper;
+mod paper_fan;
+mod paper_folio;
 pub use menu::PopupMenu;
 mod render;
 
@@ -42,6 +45,9 @@ use woodnote::update::{spawn_update_helper, UpdateEvent, UpdateService};
 
 pub const IDC_SEARCH: i32 = 101;
 pub const IDC_EDITOR: i32 = 102;
+/// Canvas paint and hit-testing both run from the toolbar's bottom edge. The floating
+/// 合枝/开枝 and layout pills are painted after the tree and occlude only where they sit.
+pub const CANVAS_CLIP_TOP: f32 = chrome::BAR_H;
 type UiRect = (f32, f32, f32, f32);
 
 pub const TIMER_FRAME: usize = 1;
@@ -269,7 +275,9 @@ pub struct WinApp {
     pub ui_scale: f32,
     pub owns_font: bool,
     pub toolbar_hits: Vec<HitRegion>,
-    pub outline_hits: Vec<(String, f32, f32, f32, f32)>,
+    /// Visible painted rows: (real `core.rows` index, key, x, y, w, h). Positions in this
+    /// visible-only cache are never valid indices into the complete row list.
+    pub outline_hits: Vec<(usize, String, f32, f32, f32, f32)>,
     pub search_rect: (f32, f32, f32, f32),
     pub outline_content: (f32, f32, f32, f32),
     pub outline_scroll_max: f32,
@@ -805,7 +813,10 @@ impl WinApp {
 
     /// Frame the current mind-map bounds inside the usable viewport with quiet margins.
     fn fitted_camera(&self) -> (f32, f32, f32) {
-        if woodnote::ui::presentation::active(&self.core.layout) {
+        if woodnote::ui::presentation::active(&self.core.layout)
+            || woodnote::ui::presentation::dense_active(&self.core.layout)
+            || woodnote::ui::presentation::folio_active(&self.core.layout)
+        {
             return woodnote::ui::presentation::camera(self.client_w as f32, self.client_h as f32);
         }
         let l = &self.core.layout;
@@ -1965,5 +1976,17 @@ impl Drop for WinApp {
             }
         }
         self.gdip.end();
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn canvas_clip_and_hit_top_reaches_toolbar_bottom_not_control_row() {
+        let bar_h = chrome::toolbar_layout(1240.0, true, chrome::LabelWidths::default()).tabs[0].h;
+        assert_eq!(CANVAS_CLIP_TOP, bar_h);
+        assert!(bar_h < 98.0, "must not clip at the ~98px control bottom");
     }
 }

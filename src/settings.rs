@@ -10,6 +10,39 @@ pub enum ViewMode {
     Canvas,
 }
 
+/// How a centred canvas is presented. `Paper` is the default folio/ledger treatment
+/// commissioned from the mocks; `Branch` keeps the elastic fan that predates it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanvasRender {
+    #[default]
+    Paper,
+    Branch,
+}
+
+impl CanvasRender {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Paper => "paper",
+            Self::Branch => "branch",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        if value.trim() == "branch" {
+            Self::Branch
+        } else {
+            Self::Paper
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Paper => "纸叶",
+            Self::Branch => "枝图",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CanvasMode {
     Life,
@@ -175,6 +208,8 @@ pub struct Settings {
     pub view: ViewMode,
     pub canvas_mode: CanvasMode,
     pub canvas_preset: CanvasPreset,
+    /// Paper folios/ledgers by default; the spring branch fan remains available in More.
+    pub canvas_render: CanvasRender,
     /// Category uses the real folder tree; Initial is a transient alphabetical view.
     pub grouping: GroupingMode,
     pub animation: bool,
@@ -212,6 +247,7 @@ impl Default for Settings {
             view: ViewMode::Outline,
             canvas_mode: CanvasMode::Life,
             canvas_preset: CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel),
+            canvas_render: CanvasRender::Paper,
             grouping: GroupingMode::Category,
             animation: true,
             show_system: false,
@@ -264,6 +300,7 @@ impl Settings {
                 "canvas_style",
                 self.canvas_preset.style.as_str().to_string(),
             ),
+            ("canvas_render", self.canvas_render.as_str().to_string()),
             ("group_mode", self.grouping.as_str().to_string()),
             ("animation", bool_s(self.animation)),
             ("show_system", bool_s(self.show_system)),
@@ -324,6 +361,7 @@ impl Settings {
                     s.canvas_preset.direction = CanvasDirection::parse(v);
                 }
                 "canvas_style" => s.canvas_preset.style = CanvasStyle::parse(v),
+                "canvas_render" => s.canvas_render = CanvasRender::parse(v),
                 "group_mode" => s.grouping = GroupingMode::parse(v),
                 // Legacy flat modes stay readable so an upgrade keeps the closest arrangement.
                 "canvas_flow" => s.canvas_preset = CanvasPreset::parse(v),
@@ -398,6 +436,19 @@ mod tests {
             Settings::from_rows(&rows).unwrap().canvas_background,
             String::new()
         );
+    }
+
+    #[test]
+    fn canvas_render_defaults_to_paper_and_remembers_branch_choice() {
+        assert_eq!(Settings::default().canvas_render, CanvasRender::Paper);
+        let s = Settings {
+            canvas_render: CanvasRender::Branch,
+            ..Settings::default()
+        };
+        let back = Settings::from_rows(&s.rows()).unwrap();
+        assert_eq!(back.canvas_render, CanvasRender::Branch);
+        let legacy = Settings::from_rows(&[vec!["key".into(), "value".into()]]).unwrap();
+        assert_eq!(legacy.canvas_render, CanvasRender::Paper);
     }
 
     #[test]

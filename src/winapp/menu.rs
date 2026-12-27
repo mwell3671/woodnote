@@ -1,5 +1,5 @@
 //! 自绘弹出菜单：数据、排版和落点。顶栏的「更多」和各处右键菜单共用这一套。
-use woodnote::settings::{CanvasDirection, GroupingMode};
+use woodnote::settings::{CanvasDirection, CanvasRender, GroupingMode};
 
 use super::chrome::Rect;
 
@@ -13,6 +13,7 @@ pub enum MenuCommand {
     ClearBackground,
     SetGrouping(GroupingMode),
     SetCanvasDirection(CanvasDirection),
+    SetCanvasRender(CanvasRender),
     DeepScan,
     ResetLayout,
     Settings,
@@ -205,7 +206,43 @@ impl PopupMenu {
         }
     }
 
-    /// Follow the pointer. Returns whether anything changed and needs repainting.
+    /// Whether a point without its own actionable row still belongs to the open menu. This
+    /// includes panel chrome, the gap between main and submenu, and the submenu's padding.
+    fn in_open_menu_region(&self, x: f32, y: f32) -> bool {
+        let Some(main) = self.main.as_ref() else {
+            return false;
+        };
+        if main.panel.contains(x, y) {
+            return true;
+        }
+        let (Some(_), Some(sub)) = (self.sub, self.submenu.as_ref()) else {
+            return false;
+        };
+        if sub.panel.contains(x, y) {
+            return true;
+        }
+        let main_l = main.panel.x;
+        let main_r = main.panel.x + main.panel.w;
+        let sub_l = sub.panel.x;
+        let sub_r = sub.panel.x + sub.panel.w;
+        let gap = if sub_l >= main_r {
+            Some((main_r, sub_l))
+        } else if sub_r <= main_l {
+            Some((sub_r, main_l))
+        } else {
+            None
+        };
+        if let Some((left, right)) = gap {
+            let top = main.panel.y.min(sub.panel.y);
+            let bottom = (main.panel.y + main.panel.h).max(sub.panel.y + sub.panel.h);
+            return x >= left && x <= right && y >= top && y <= bottom;
+        }
+        false
+    }
+
+    /// Follow the pointer. Returns whether anything changed and needs repainting. An open
+    /// submenu stays open while the pointer crosses the main panel's chrome, the gap, or the
+    /// submenu's border/padding; only another main row or leaving the whole region changes it.
     pub fn hover_at(&mut self, x: f32, y: f32) -> bool {
         let next = match self.hit(x, y) {
             Some(MenuHit::Sub(j)) => (self.hover, self.sub, Some(j)),
@@ -216,6 +253,9 @@ impl PopupMenu {
                     None
                 };
                 (Some(i), sub, None)
+            }
+            None if self.sub.is_some() && self.in_open_menu_region(x, y) => {
+                (self.hover, self.sub, None)
             }
             None => (None, None, None),
         };
@@ -613,5 +653,102 @@ mod tests {
         );
         assert!(menu.hover_at(50.0, 20.0));
         assert_eq!((menu.hover, menu.sub), (Some(0), None));
+    }
+
+    fn grouping_menu(submenu_on_left: bool) -> PopupMenu {
+        let mut menu = PopupMenu::new(
+            vec![
+                MenuItem::check("柔和动效", MenuCommand::ToggleAnimation, true),
+                MenuItem::submenu(
+                    "分组方式",
+                    vec![
+                        MenuItem::check(
+                            "自分类",
+                            MenuCommand::SetGrouping(GroupingMode::Category),
+                            true,
+                        ),
+                        MenuItem::check(
+                            "首字母",
+                            MenuCommand::SetGrouping(GroupingMode::Initial),
+                            false,
+                        ),
+                    ],
+                ),
+            ],
+            (0.0, 0.0),
+        );
+        let main = Rect::new(942.0, 46.0, 278.0, 6.0 + 34.0 * 2.0 + 6.0);
+        let parent_row = Rect::new(main.x, main.y + 6.0 + 34.0, main.w, 34.0);
+        let sub_x = if submenu_on_left {
+            main.x - 7.0 - 248.0
+        } else {
+            main.x + main.w + 7.0
+        };
+        let sub_panel = Rect::new(sub_x, parent_row.y - 6.0, 248.0, 6.0 + 34.0 * 2.0 + 6.0);
+        let sub_rows = vec![
+            Rect::new(sub_panel.x, sub_panel.y + 6.0, 248.0, 34.0),
+            Rect::new(sub_panel.x, sub_panel.y + 6.0 + 34.0, 248.0, 34.0),
+        ];
+        menu.main = Some(MenuGeometry {
+            panel: main,
+            rows: vec![Rect::new(main.x, main.y + 6.0, main.w, 34.0), parent_row],
+        });
+        menu.submenu = Some(MenuGeometry {
+            panel: sub_panel,
+            rows: sub_rows,
+        });
+        menu
+    }
+
+    #[test]
+    fn crossing_the_gap_keeps_the_grouping_submenu_open_and_its_first_item_clickable() {
+        for submenu_on_left in [false, true] {
+            let mut menu = grouping_menu(submenu_on_left);
+            let main = menu.main.clone().unwrap();
+            let parent = main.rows[1];
+            let sub = menu.submenu.clone().unwrap();
+            let y = parent.y + parent.h * 0.5;
+            let start_x = parent.x + parent.w * 0.5;
+            let target_x = sub.rows[0].x + sub.rows[0].w * 0.5;
+            assert!(menu.hover_at(start_x, y));
+            assert_eq!((menu.hover, menu.sub), (Some(1), Some(1)));
+            // Chrome inside both panels and the entire bridge gap are part of the open menu.
+            let gap_mid_x = if sub.panel.x >= main.panel.x + main.panel.w {
+                (main.panel.x + main.panel.w + sub.panel.x) * 0.5
+            } else {
+                (sub.panel.x + sub.panel.w + main.panel.x) * 0.5
+            };
+            for (x, y2) in [
+                (main.panel.x + 3.0, main.panel.y + 2.0),
+                (gap_mid_x, y),
+                (sub.panel.x + 1.0, sub.panel.y + 2.0),
+            ] {
+                menu.hover_at(x, y2);
+                assert_eq!(menu.sub, Some(1), "chrome/gap closed submenu at ({x},{y2})");
+            }
+            menu.hover_at(start_x, y);
+            let steps = (target_x - start_x).abs().ceil() as i32;
+            for i in 0..=steps {
+                let x = start_x + (target_x - start_x) * i as f32 / steps as f32;
+                menu.hover_at(x, y);
+                assert_eq!(
+                    menu.sub,
+                    Some(1),
+                    "submenu closed mid-crossing at x={x} ({i}/{steps})"
+                );
+            }
+            assert_eq!(menu.sub_hover, Some(0));
+            assert_eq!(
+                menu.click(target_x, y),
+                MenuClick::Run(MenuCommand::SetGrouping(GroupingMode::Category))
+            );
+            // Another main row switches/closes; leaving the whole region closes as well.
+            menu.hover_at(start_x, y);
+            assert!(menu.hover_at(main.rows[0].x + 30.0, main.rows[0].y + 17.0));
+            assert_eq!((menu.hover, menu.sub), (Some(0), None));
+            menu.hover_at(start_x, y);
+            menu.hover_at(600.0, 600.0);
+            assert_eq!((menu.hover, menu.sub, menu.sub_hover), (None, None, None));
+        }
     }
 }

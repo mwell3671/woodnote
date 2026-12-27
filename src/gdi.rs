@@ -59,6 +59,9 @@ pub struct GdiPlus {
     scale: f32,
     grain: Option<GrainTile>,
     paper_grain: Option<GrainTile>,
+    /// Active viewport clip (e.g. canvas area below the toolbar). Local shape clips like card
+    /// spines restore to this clip instead of clearing the viewport boundary.
+    base_clip: Option<(f32, f32, f32, f32)>,
 }
 
 struct GrainTile {
@@ -259,6 +262,7 @@ impl GdiPlus {
                 scale: 1.0,
                 grain: None,
                 paper_grain: None,
+                base_clip: None,
             };
             state.build_grain_tile();
             state.build_paper_grain();
@@ -585,6 +589,7 @@ impl GdiPlus {
     }
 
     pub fn set_clip_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.base_clip = Some((x, y, w, h));
         if self.graphics.is_null() {
             return;
         }
@@ -594,11 +599,27 @@ impl GdiPlus {
     }
 
     pub fn reset_clip(&mut self) {
+        self.base_clip = None;
         if self.graphics.is_null() {
             return;
         }
         unsafe {
             let _ = GdipResetClip(self.graphics);
+        }
+    }
+
+    /// Restore the active viewport clip after a local rounded-rect clip, without letting
+    /// drawing escape above the canvas top edge or into the toolbar.
+    pub fn restore_clip(&mut self) {
+        if self.graphics.is_null() {
+            return;
+        }
+        unsafe {
+            if let Some((x, y, w, h)) = self.base_clip {
+                let _ = GdipSetClipRect(self.graphics, x, y, w, h, CombineModeReplace);
+            } else {
+                let _ = GdipResetClip(self.graphics);
+            }
         }
     }
 
@@ -609,9 +630,19 @@ impl GdiPlus {
         unsafe {
             let path = self.round_path(x, y, w, h, r);
             if !path.is_null() {
-                let _ = GdipSetClipPath(self.graphics, path, CombineModeReplace);
+                let _ = GdipSetClipPath(self.graphics, path, CombineModeIntersect);
                 let _ = GdipDeletePath(path);
             }
+        }
+    }
+
+    /// Local clip inside a card (e.g. folio row list); never replaces the viewport `base_clip`.
+    pub fn set_local_clip_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        if self.graphics.is_null() {
+            return;
+        }
+        unsafe {
+            let _ = GdipSetClipRect(self.graphics, x, y, w, h, CombineModeIntersect);
         }
     }
 

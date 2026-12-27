@@ -425,6 +425,14 @@ impl WinApp {
                 if let (Some(scene), Some(back)) = (self.scene_cache.as_ref(), self.back.as_ref()) {
                     scene.present(back.dc);
                 }
+                self.toolbar_hits.retain(|h| {
+                    !matches!(
+                        h.action,
+                        Action::GatherBranches | Action::ExpandBranches | Action::ToggleLayoutMenu
+                    )
+                });
+                self.draw_canvas_controls_v2(w);
+                self.draw_status_v2(w, h);
                 self.draw_hover_overlay_v2();
                 if let Some(stats) = self.frame_stats.as_mut() {
                     stats.canvas_ns += stage.elapsed().as_nanos();
@@ -438,17 +446,27 @@ impl WinApp {
                 self.node_screen.clear();
                 self.outline_hits.clear();
                 self.folder_labels.clear();
+                // Canvas extends to the toolbar's bottom edge. Floating controls are painted
+                // after the tree, so they are real occluders only where their paper sits.
                 self.gdip.set_clip_rect(
                     0.0,
-                    self.canvas_view_top(),
+                    super::CANVAS_CLIP_TOP,
                     w,
-                    (h - STATUS_H - self.canvas_view_top()).max(1.0),
+                    (h - STATUS_H - super::CANVAS_CLIP_TOP).max(1.0),
                 );
                 self.draw_canvas_v2(w, h);
                 self.gdip.reset_clip();
                 if sceneable {
                     self.capture_scene_cache(key, fingerprint);
                 }
+                self.toolbar_hits.retain(|h| {
+                    !matches!(
+                        h.action,
+                        Action::GatherBranches | Action::ExpandBranches | Action::ToggleLayoutMenu
+                    )
+                });
+                self.draw_canvas_controls_v2(w);
+                self.draw_status_v2(w, h);
                 self.draw_hover_overlay_v2();
                 if let Some(stats) = self.frame_stats.as_mut() {
                     stats.canvas_ns += stage.elapsed().as_nanos();
@@ -464,7 +482,7 @@ impl WinApp {
                 self.draw_layout_menu_v2(w, h);
             }
             if self.modal.is_some() {
-                self.draw_modal_overlays(w, h);
+                self.draw_modal_overlays_paper(w, h);
             }
             return;
         }
@@ -479,7 +497,16 @@ impl WinApp {
         self.folder_labels.clear();
         match self.core.settings.view {
             ViewMode::Outline => self.draw_outline_v2(w, h),
-            ViewMode::Canvas => self.draw_canvas_v2(w, h),
+            ViewMode::Canvas => {
+                self.gdip.set_clip_rect(
+                    0.0,
+                    super::CANVAS_CLIP_TOP,
+                    w,
+                    (h - STATUS_H - super::CANVAS_CLIP_TOP).max(1.0),
+                );
+                self.draw_canvas_v2(w, h);
+                self.gdip.reset_clip();
+            }
         }
         if let Some(stats) = self.frame_stats.as_mut() {
             stats.canvas_ns += stage.elapsed().as_nanos();
@@ -489,7 +516,7 @@ impl WinApp {
         self.draw_canvas_controls_v2(w);
         self.draw_status_v2(w, h);
         if let Some(ed) = self.editor.clone() {
-            self.draw_editor_backdrop(&ed);
+            self.draw_editor_backdrop_paper(&ed);
         }
         if self.menu.is_some() {
             self.draw_popup_menu_v2(w, h);
@@ -501,7 +528,7 @@ impl WinApp {
             self.draw_layout_menu_v2(w, h);
         }
         if self.modal.is_some() {
-            self.draw_modal_overlays(w, h);
+            self.draw_modal_overlays_paper(w, h);
         }
         if let Some(stats) = self.frame_stats.as_mut() {
             stats.chrome_ns += stage.elapsed().as_nanos();
@@ -1300,6 +1327,7 @@ impl WinApp {
                     }
                 }
                 self.outline_hits.push((
+                    i,
                     row.key.clone(),
                     rect_screen.0,
                     rect_screen.1,
@@ -1341,8 +1369,8 @@ impl WinApp {
         if let Some(d) = &self.drag {
             if d.domain == DragDomain::Outline && d.active {
                 if let Some(t) = d.target.as_deref() {
-                    if let Some((_, rx, ry, rw, rh)) =
-                        self.outline_hits.iter().find(|(k, _, _, _, _)| k == t)
+                    if let Some((_, _, rx, ry, rw, rh)) =
+                        self.outline_hits.iter().find(|(_, k, _, _, _, _)| k == t)
                     {
                         let idx = self.core.view.color_of(t).min(12);
                         g.fill_round_rect(

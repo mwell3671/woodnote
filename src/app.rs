@@ -280,12 +280,21 @@ impl App {
         };
         let searching = self.view.query_active;
         let manual = !initial && self.manual_layout();
-        let (view, mode, preset) = (
+        let (view, mode, preset, render) = (
             self.settings.view,
             self.settings.canvas_mode,
             self.settings.canvas_preset,
+            self.settings.canvas_render,
         );
-        crate::ui::presentation::apply(&mut self.layout, view, mode, preset, manual, searching);
+        crate::ui::presentation::apply(
+            &mut self.layout,
+            view,
+            mode,
+            preset,
+            render,
+            manual,
+            searching,
+        );
         let life_canvas =
             self.settings.view == ViewMode::Canvas && self.settings.canvas_mode == CanvasMode::Life;
         if life_canvas {

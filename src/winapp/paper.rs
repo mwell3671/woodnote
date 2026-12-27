@@ -20,7 +20,27 @@ const PAPER: Rgb = WARM.paper;
 const SEAL: Rgb = WARM.seal;
 const CINNABAR: Rgb = WARM.cinnabar;
 
-fn category_kicker(idx: usize) -> &'static str {
+/// Row heights and vertical margins shared by painting and hit-test regression tests.
+/// Returns `(row_height, margin_top, advance)` per row in `core.rows` order.
+pub(super) fn outline_metrics(
+    rows: &[woodnote::ui::outline::OutlineRow],
+    selected: Option<&str>,
+) -> Vec<(f32, f32, f32)> {
+    rows.iter()
+        .map(|row| {
+            let is_selected = selected == Some(row.key.as_str());
+            let (rh, mt, mb) = match row.kind {
+                RowKind::Root => (48.0, 0.0, 0.0),
+                RowKind::App => (32.0, 0.0, 0.0),
+                RowKind::Folder if is_selected => (38.0, 6.0, 2.0),
+                RowKind::Folder => (38.0, 0.0, 0.0),
+            };
+            (rh, mt, rh + mt + mb)
+        })
+        .collect()
+}
+
+pub(super) fn category_kicker(idx: usize) -> &'static str {
     match idx % 10 {
         0 => "01 / OFFICE & STUDY",
         1 => "02 / DEV & DATA",
@@ -35,7 +55,7 @@ fn category_kicker(idx: usize) -> &'static str {
     }
 }
 
-fn hard_shadow(
+pub(super) fn hard_shadow(
     g: &mut GdiPlus,
     x: f32,
     y: f32,
@@ -49,7 +69,7 @@ fn hard_shadow(
     g.fill_round_rect(x + dx, y + dy, w, h, r, argb);
 }
 
-fn paper_fill(g: &mut GdiPlus, x: f32, y: f32, w: f32, h: f32, r: f32, sheen: u8) {
+pub(super) fn paper_fill(g: &mut GdiPlus, x: f32, y: f32, w: f32, h: f32, r: f32, sheen: u8) {
     g.fill_round_rect(x, y, w, h, r, PAPER.opaque());
     if sheen > 0 {
         g.fill_round_rect_vgradient(x, y, w, h, r, WARM.paper_hi.argb(sheen), PAPER.argb(0));
@@ -983,19 +1003,8 @@ impl WinApp {
         let rows_top = sy + 101.0;
         let rows_bottom = sy + sh - 22.0;
         let visible_h = (rows_bottom - rows_top).max(1.0);
-        let mut metrics: Vec<(f32, f32, f32)> = Vec::with_capacity(self.core.rows.len());
-        let mut content_h = 0.0f32;
-        for row in &self.core.rows {
-            let selected = self.selected.as_deref() == Some(row.key.as_str());
-            let (rh, mt, mb) = match row.kind {
-                RowKind::Root => (48.0, 0.0, 0.0),
-                RowKind::App => (32.0, 0.0, 0.0),
-                RowKind::Folder if selected => (38.0, 6.0, 2.0),
-                RowKind::Folder => (38.0, 0.0, 0.0),
-            };
-            metrics.push((rh, mt, rh + mt + mb));
-            content_h += rh + mt + mb;
-        }
+        let metrics = outline_metrics(&self.core.rows, self.selected.as_deref());
+        let content_h: f32 = metrics.iter().map(|m| m.2).sum();
         let max_scroll = (content_h - visible_h).max(0.0);
         self.outline_scroll_max = max_scroll;
         self.scroll = self.scroll.clamp(0.0, max_scroll);
@@ -1213,7 +1222,7 @@ impl WinApp {
                     }
                 }
             }
-            hits.push((row.key.clone(), row_x, top, row_w, rh));
+            hits.push((i, row.key.clone(), row_x, top, row_w, rh));
         }
         self.outline_hits = hits;
 
@@ -1241,8 +1250,8 @@ impl WinApp {
         if let Some(d) = &self.drag {
             if d.domain == DragDomain::Outline && d.active {
                 if let Some(t) = d.target.as_deref() {
-                    if let Some((_, rx, ry, rw, rh)) =
-                        self.outline_hits.iter().find(|(k, _, _, _, _)| k == t)
+                    if let Some((_, _, rx, ry, rw, rh)) =
+                        self.outline_hits.iter().find(|(_, k, _, _, _, _)| k == t)
                     {
                         g.fill_round_rect(
                             rx - 1.0,
@@ -1323,6 +1332,14 @@ impl WinApp {
 
     // ---------------------------------------------------------------- living overview & fan
     pub(super) fn draw_canvas_v2(&mut self, w: f32, h: f32) {
+        if woodnote::ui::presentation::dense_active(&self.core.layout) {
+            self.draw_dense_canvas_v2(w, h);
+            return;
+        }
+        if woodnote::ui::presentation::folio_active(&self.core.layout) {
+            super::paper_folio::draw(self, w, h);
+            return;
+        }
         let editing_folder = match &self.editor {
             Some(ed) => match &ed.kind {
                 EditorKind::RenameFolder(id) => Some(id.clone()),
@@ -1333,7 +1350,10 @@ impl WinApp {
         let camx = self.core.camera.x;
         let camy = self.core.camera.y;
         let z = self.core.camera.zoom.max(0.02).min(1.6);
-        let view_top = self.canvas_view_top();
+        // The live canvas runs under the floating controls all the way to the top bar. The
+        // controls are repainted above this layer after the tree, so only glyphs truly beneath
+        // a pill are covered; there is no invisible clipping shelf at y≈108.
+        let view_top = super::CANVAS_CLIP_TOP;
         let view_bottom = h - chrome::STATUS_H;
         let paint_order = self.visual_order();
         let jelly_ref = self.core.jelly.as_ref();
@@ -1900,7 +1920,10 @@ impl WinApp {
                     let is_left = n.x + n.w * 0.5 < root_world.0 + root_world.2 * 0.5;
                     let r = (6.0 * z).clamp(3.0, 8.0);
                     if z >= 0.42 {
-                        let (sdx, sdy, scol) = if selected {
+                        // An open branch keeps the mock folio's cinnabar rim even when another
+                        // card (for example one of its children) owns the selection.
+                        let folio_accent = selected || (n.expanded && !full_overview);
+                        let (sdx, sdy, scol) = if folio_accent {
                             (3.0 * z, 4.0 * z, CINNABAR.argb(71))
                         } else {
                             (3.0 * z, 4.0 * z, SEAL.argb(43))
@@ -1931,9 +1954,9 @@ impl WinApp {
                         } else {
                             g.fill_rect(sx - 0.5, sy, spine_w + 0.5, sh, pigment.opaque());
                         }
-                        g.reset_clip();
+                        g.restore_clip();
                         let inset = (0.75 * z).max(0.55);
-                        if selected {
+                        if folio_accent {
                             g.stroke_round_rect(
                                 sx + inset,
                                 sy + inset,
@@ -2050,7 +2073,7 @@ impl WinApp {
                         );
                         let ccy = cy + 0.4 * z;
                         let cw = chev_w / 12.0;
-                        let ch_col = if selected {
+                        let ch_col = if folio_accent {
                             CINNABAR.opaque()
                         } else {
                             WARM.ink_3.argb(230)
@@ -2211,111 +2234,24 @@ impl WinApp {
                     let alpha = if item.hidden { 150 } else { 255 };
                     let lifted = hovered || selected;
                     if z >= 0.42 {
-                        if lifted {
-                            hard_shadow(g, sx, sy, sw, sh, r, 1.5 * z, 2.0 * z, SEAL.argb(41));
-                        }
-                        let fill = if lifted { WARM.paper_hi } else { PAPER };
-                        g.fill_round_rect(sx, sy, sw, sh, r, fill.argb(alpha));
-                        if lifted {
-                            g.fill_round_rect_vgradient(
-                                sx,
-                                sy,
-                                sw,
-                                sh,
-                                r,
-                                WARM.paper_hi.argb(120),
-                                PAPER.argb(0),
-                            );
-                        }
-                        g.draw_paper_grain(
-                            sx + 2.0,
-                            sy + 2.0,
-                            (sw - 4.0).max(1.0),
-                            (sh - 4.0).max(1.0),
-                        );
-                        let inset = (0.55 * z).max(0.4);
-                        let border = if selected {
-                            CINNABAR.opaque()
-                        } else if hovered {
-                            pigment.opaque()
-                        } else {
-                            WARM.hairline.argb(245)
-                        };
-                        g.stroke_round_rect(
-                            sx + inset,
-                            sy + inset,
-                            sw - inset * 2.0,
-                            sh - inset * 2.0,
-                            (r - inset).max(0.8),
-                            border,
-                            if selected {
-                                (1.5 * z).max(1.0)
-                            } else {
-                                (1.0 * z).max(0.8)
+                        let _ = (r, lifted, alpha);
+                        super::paper_fan::draw_child_slip(
+                            g,
+                            &super::paper_fan::ChildSlipSpec {
+                                x: sx,
+                                y: sy,
+                                w: sw,
+                                h: sh,
+                                z,
+                                pigment,
+                                selected,
+                                hovered,
+                                dimmed: item.hidden,
+                                name: &item.name,
+                                is_record_only: item.kind == ItemKind::Other,
+                                has_notes: !item.notes.is_empty(),
                             },
                         );
-                        let bar_w = (2.8 * z).clamp(1.4, 3.6);
-                        let bar_x = sx + (4.0 * z).clamp(2.0, 5.5);
-                        let ins_y = (5.0 * z).clamp(2.5, 7.0);
-                        g.fill_round_rect(
-                            bar_x,
-                            sy + ins_y,
-                            bar_w,
-                            (sh - ins_y * 2.0).max(2.0),
-                            bar_w * 0.5,
-                            if selected {
-                                CINNABAR.argb(alpha)
-                            } else {
-                                pigment.argb(alpha)
-                            },
-                        );
-                        let tx = bar_x + bar_w + (7.0 * z).max(4.0);
-                        let fs = (13.0 * z).clamp(8.2, 19.0);
-                        let reserve = if item.kind == ItemKind::Other {
-                            48.0 * z
-                        } else if !item.notes.is_empty() {
-                            22.0 * z
-                        } else {
-                            10.0 * z
-                        };
-                        let tw = (sx + sw - reserve - tx).max(24.0);
-                        g.draw_text_aligned(
-                            tx,
-                            sy - 0.6 * z,
-                            tw,
-                            sh,
-                            &item.name,
-                            fs,
-                            INK,
-                            if item.hidden { 155 } else { 255 },
-                            false,
-                            0,
-                        );
-                        if item.kind == ItemKind::Other {
-                            let ts = (10.2 * z).clamp(7.5, 13.0);
-                            let tw2 = g.measure_text("仅记录", ts, false);
-                            g.draw_text_aligned(
-                                sx + sw - 10.0 * z - tw2,
-                                sy,
-                                tw2 + 1.0,
-                                sh,
-                                "仅记录",
-                                ts,
-                                WARM.ink_3,
-                                255,
-                                false,
-                                2,
-                            );
-                        } else if !item.notes.is_empty() {
-                            let d = (2.0 * z).max(1.3);
-                            g.fill_ellipse(
-                                sx + sw - 12.0 * z - d * 0.5,
-                                sy + sh * 0.5 - d * 0.5,
-                                d,
-                                d,
-                                CINNABAR.argb(alpha),
-                            );
-                        }
                     } else {
                         g.fill_round_rect(sx, sy, sw, sh, r, WARM.paper_hi.argb(alpha));
                         g.fill_rect(
@@ -2471,6 +2407,425 @@ impl WinApp {
             stats.nodes_ns += nodes_start.elapsed().as_nanos();
             stats.soft_edges += soft_count;
             stats.straight_edges += straight_count;
+        }
+    }
+
+    fn draw_dense_canvas_v2(&mut self, w: f32, h: f32) {
+        use woodnote::ui::presentation as pres;
+        let camx = self.core.camera.x;
+        let camy = self.core.camera.y;
+        let z = self.core.camera.zoom.clamp(0.5, 1.4);
+        let view_top = super::CANVAS_CLIP_TOP;
+        let view_bottom = h - chrome::STATUS_H;
+        let _ = (w, view_top, view_bottom);
+        let selected = self.selected.clone();
+        let hover = self.hover_key.clone();
+        let layout = &self.core.layout;
+        let g = &mut self.gdip;
+        let root = &layout.nodes[0];
+        let columns: Vec<usize> = layout
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
+            .map(|(i, _)| i)
+            .collect();
+        self.node_screen.clear();
+        self.folder_labels.clear();
+
+        // Resting live nodes come from Jelly when a spring is still in flight.
+        let cur = |key: &str| -> Option<(f32, f32)> {
+            if let Some(j) = self.core.jelly.as_ref() {
+                j.node_pos(key).map(|p| (p.x, p.y))
+            } else {
+                layout.node(key).map(|n| (n.x, n.y))
+            }
+        };
+        let scr = |p: (f32, f32)| -> (f32, f32) { (p.0 * z + camx, p.1 * z + camy) };
+
+        // The mock's ten root-to-column branches: ink-dark deep pigments, cinnabar only on
+        // the selected branch, tiny dots resting on each paper column's top lip.
+        for &ci in &columns {
+            let col = &layout.nodes[ci];
+            let cx = col.x + pres::DENSE_COL_W * 0.5;
+            let sel = selected.as_deref() == Some(col.key.as_str());
+            let color = if sel {
+                CINNABAR
+            } else {
+                WARM.branch_deep(col.color_idx.min(9))
+            };
+            let width = if sel { 2.4 * z } else { 1.8 * z };
+            let alpha = if sel { 255 } else { 209 };
+            if (cx - pres::STAGE_W * 0.5).abs() < 0.01 {
+                let a = scr((cx, 180.0));
+                let b = scr((cx, col.y));
+                g.draw_line(a.0, a.1, b.0, b.1, color.argb(alpha), width);
+            } else {
+                let start_x = if cx < pres::STAGE_W * 0.5 {
+                    548.0
+                } else {
+                    692.0
+                };
+                let p0 = scr((start_x, 170.0));
+                let c1 = scr((start_x + (cx - start_x) * 0.30, 150.0));
+                let c2 = scr((start_x + (cx - start_x) * 0.72, 150.0));
+                let p3 = scr((cx, col.y));
+                g.draw_bezier(p0, c1, c2, p3, color.argb(alpha), width);
+            }
+            let dot = scr((cx, col.y));
+            let r = 3.4 * z;
+            g.fill_ellipse(
+                dot.0 - r,
+                dot.1 - r,
+                r * 2.0,
+                r * 2.0,
+                WARM.branch_deep(col.color_idx.min(9)).opaque(),
+            );
+        }
+
+        // Compact ink seal: same ornaments as the overview, in the dense-root 160×110 frame.
+        let (rx, ry) = cur(&root.key).unwrap_or((root.x, root.y));
+        let sx = rx * z + camx;
+        let sy = ry * z + camy;
+        let sw = pres::DENSE_ROOT_RECT.2 * z;
+        let sh = pres::DENSE_ROOT_RECT.3 * z;
+        self.node_screen
+            .insert(root.key.clone(), (sx - 2.0, sy - 2.0, sw + 4.0, sh + 4.0));
+        let r = 7.0 * z;
+        hard_shadow(g, sx, sy, sw, sh, r, 4.0 * z, 5.0 * z, SEAL.argb(77));
+        g.fill_round_rect_vgradient(
+            sx,
+            sy,
+            sw,
+            sh,
+            r,
+            Rgb::new(58, 48, 41).opaque(),
+            Rgb::new(26, 22, 18).opaque(),
+        );
+        g.stroke_round_rect(
+            sx + 0.75 * z,
+            sy + 0.75 * z,
+            sw - 1.5 * z,
+            sh - 1.5 * z,
+            r - 0.75 * z,
+            Rgb::new(15, 13, 11).opaque(),
+            1.5 * z,
+        );
+        g.stroke_round_rect(
+            sx + 4.0 * z,
+            sy + 4.0 * z,
+            sw - 8.0 * z,
+            sh - 8.0 * z,
+            3.0 * z,
+            PAPER.argb(36),
+            1.0 * z,
+        );
+        g.draw_display_text(
+            sx + 15.0 * z,
+            sy + 9.0 * z,
+            118.0 * z,
+            16.0 * z,
+            "WOODNOTE",
+            7.5 * z,
+            PAPER,
+            148,
+            0,
+        );
+        g.draw_display_text(
+            sx + 15.0 * z,
+            sy + 23.0 * z,
+            sw - 25.0 * z,
+            48.0 * z,
+            Display::Root.text(),
+            33.0 * z,
+            PAPER,
+            255,
+            0,
+        );
+        let stamp = 22.0 * z;
+        let stx = sx + sw - 11.0 * z - stamp;
+        let sty = sy + 11.0 * z;
+        g.fill_round_rect(
+            stx + 1.0 * z,
+            sty + 1.0 * z,
+            stamp,
+            stamp,
+            2.0 * z,
+            Rgb::new(0, 0, 0).argb(77),
+        );
+        g.fill_round_rect(stx, sty, stamp, stamp, 2.0 * z, CINNABAR.opaque());
+        g.stroke_round_rect(
+            stx + 0.6 * z,
+            sty + 0.6 * z,
+            stamp - 1.2 * z,
+            stamp - 1.2 * z,
+            1.6 * z,
+            PAPER.argb(56),
+            0.8 * z,
+        );
+        g.draw_display_text(
+            stx,
+            sty - 0.4 * z,
+            stamp,
+            stamp,
+            Display::Seal.text(),
+            12.0 * z,
+            PAPER,
+            255,
+            1,
+        );
+        let meta_y = sy + 60.0 * z;
+        let bar_x = sx + 16.0 * z;
+        let bar_y = sy + 68.0 * z;
+        g.fill_round_rect(
+            bar_x,
+            bar_y,
+            16.0 * z,
+            2.0 * z,
+            1.0 * z,
+            WARM.cinnabar_hi.opaque(),
+        );
+        let label_x = bar_x + 22.0 * z;
+        g.draw_display_text(
+            label_x,
+            meta_y,
+            84.0 * z,
+            19.0 * z,
+            Display::RootLabel.text(),
+            11.5 * z,
+            PAPER,
+            240,
+            0,
+        );
+        let lw = g.measure_display_text(Display::RootLabel.text(), 11.5 * z);
+        let dot_x = label_x + lw + 5.0 * z;
+        let dot_w = g.measure_text("·", 10.0 * z, false);
+        g.draw_text_aligned(
+            dot_x,
+            meta_y,
+            dot_w + 2.0 * z,
+            19.0 * z,
+            "·",
+            10.0 * z,
+            PAPER,
+            194,
+            false,
+            0,
+        );
+        let count_text = format!("{} 项", self.core.view.total);
+        g.draw_text_aligned(
+            dot_x + dot_w + 5.0 * z,
+            meta_y,
+            (sx + sw - 12.0 * z - (dot_x + dot_w + 5.0 * z)).max(8.0),
+            19.0 * z,
+            &count_text,
+            10.0 * z,
+            PAPER,
+            194,
+            false,
+            0,
+        );
+
+        // Columns and headers. Each paper column hosts the real app nodes beneath its header.
+        for &ci in &columns {
+            let col = &layout.nodes[ci];
+            let (wx, wy) = cur(&col.key).unwrap_or((col.x, col.y));
+            let cx = wx * z + camx;
+            let cy = wy * z + camy;
+            let cw = pres::DENSE_COL_W * z;
+            let apps = layout
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.kind == LayoutKind::App && n.x >= col.x && n.x < col.x + pres::DENSE_COL_W
+                })
+                .count();
+            let gaps = apps.saturating_sub(1) as f32;
+            let ch = (pres::DENSE_HEAD_H
+                + 3.0
+                + apps as f32 * pres::DENSE_SLIP_H
+                + gaps * pres::DENSE_SLIP_GAP
+                + 3.0
+                + 1.3)
+                * z;
+            let is_selected = selected.as_deref() == Some(col.key.as_str());
+            let is_hover = hover.as_deref() == Some(col.key.as_str());
+            let pigment = WARM.branch(col.color_idx);
+            let deep = WARM.branch_deep(col.color_idx.min(9));
+            let rr = 3.0 * z;
+            hard_shadow(
+                g,
+                cx,
+                cy,
+                cw,
+                ch,
+                rr,
+                2.0 * z,
+                3.0 * z,
+                if is_selected {
+                    CINNABAR.argb(64)
+                } else {
+                    SEAL.argb(43)
+                },
+            );
+            paper_fill(g, cx, cy, cw, ch, rr, if is_hover { 120 } else { 72 });
+            g.stroke_round_rect(
+                cx + 0.65 * z,
+                cy + 0.65 * z,
+                cw - 1.3 * z,
+                ch - 1.3 * z,
+                rr - 0.65 * z,
+                if is_selected {
+                    CINNABAR.opaque()
+                } else {
+                    SEAL.opaque()
+                },
+                1.3 * z,
+            );
+            g.set_round_clip(cx, cy, cw, ch, rr);
+            g.fill_rect(cx, cy, cw, 4.0 * z, pigment.opaque());
+            g.restore_clip();
+            let header_top = cy + 4.0 * z;
+            g.draw_line(
+                cx + 1.0 * z,
+                header_top + 22.5 * z,
+                cx + cw - 1.0 * z,
+                header_top + 22.5 * z,
+                SEAL.opaque(),
+                1.2 * z,
+            );
+            let mid_y = header_top + 11.4 * z;
+            g.fill_round_rect(
+                cx + 7.0 * z,
+                mid_y - 2.5 * z,
+                5.0 * z,
+                5.0 * z,
+                1.0 * z,
+                pigment.opaque(),
+            );
+            let name_x = cx + 16.0 * z;
+            let count_rect_x = cx + cw - 5.0 * z - 20.0 * z;
+            let name_w = (count_rect_x - 3.0 * z - name_x).max(10.0 * z);
+            let name = self.core.folder_name(&col.key).to_string();
+            g.draw_text_aligned(
+                name_x,
+                header_top - 1.5 * z,
+                name_w,
+                25.0 * z,
+                &name,
+                9.5 * z,
+                INK,
+                255,
+                true,
+                0,
+            );
+            let badge = format!("{}", self.core.view.count_of(&col.key));
+            g.draw_display_text(
+                count_rect_x,
+                header_top - 2.0 * z,
+                20.0 * z,
+                26.0 * z,
+                &badge,
+                13.0 * z,
+                if is_selected { CINNABAR } else { deep },
+                255,
+                2,
+            );
+            self.folder_labels.insert(
+                col.key.clone(),
+                super::LabelLayout {
+                    x: name_x,
+                    y: header_top,
+                    w: name_w,
+                    h: 23.0 * z,
+                    font_px: 9.5 * z,
+                },
+            );
+            self.node_screen.insert(
+                col.key.clone(),
+                (cx - 2.0, cy - 2.0, cw + 4.0, 27.0 * z + 4.0),
+            );
+        }
+
+        // Tiny semantic slips: real App nodes, same names/notes status, read-only miniature type.
+        let slip_text = Rgb::new(42, 35, 29);
+        let mut slips = 0u64;
+        for n in &layout.nodes {
+            if n.kind != LayoutKind::App {
+                continue;
+            }
+            let Some((wx, wy)) = cur(&n.key) else {
+                continue;
+            };
+            let ax = wx * z + camx;
+            let ay = wy * z + camy;
+            let aw = n.w * z;
+            let ah = n.h * z;
+            if ax + aw < 0.0 || ax > w || ay + ah < 0.0 || ay > h {
+                continue;
+            }
+            let Some(col) = columns
+                .iter()
+                .map(|&i| &layout.nodes[i])
+                .find(|c| (n.x - (c.x + pres::DENSE_SLIP_DX)).abs() < 0.01)
+            else {
+                continue;
+            };
+            let col_selected = selected.as_deref() == Some(col.key.as_str());
+            let app_selected = selected.as_deref() == Some(n.key.as_str());
+            let spinner = col_selected || app_selected;
+            let pigment = if spinner {
+                CINNABAR
+            } else {
+                WARM.branch(col.color_idx)
+            };
+            let rr = 1.5 * z;
+            let Some(item) = n.item_index.and_then(|i| self.core.catalog.items.get(i)) else {
+                continue;
+            };
+            let white = if app_selected || hover.as_deref() == Some(n.key.as_str()) {
+                244u8
+            } else {
+                199u8
+            };
+            g.fill_round_rect(ax, ay, aw, ah, rr, WARM.paper_hi.argb(white));
+            g.set_round_clip(ax, ay, aw, ah, rr);
+            g.fill_rect(ax, ay, 2.0 * z, ah, pigment.opaque());
+            g.restore_clip();
+            g.stroke_round_rect(
+                ax + 0.4 * z,
+                ay + 0.4 * z,
+                aw - 0.8 * z,
+                ah - 0.8 * z,
+                rr,
+                if app_selected {
+                    CINNABAR.opaque()
+                } else {
+                    SEAL.argb(97)
+                },
+                if app_selected { 1.25 * z } else { 0.8 * z },
+            );
+            let tx = ax + 6.0 * z;
+            let tw = (aw - 6.0 * z - 3.8 * z).max(10.0);
+            g.draw_text_aligned(
+                tx,
+                ay - 2.0 * z,
+                tw,
+                ah + 4.0 * z,
+                &item.name,
+                7.0 * z,
+                slip_text,
+                if item.hidden { 150 } else { 255 },
+                false,
+                0,
+            );
+            self.node_screen
+                .insert(n.key.clone(), (ax - 1.0, ay - 1.0, aw + 2.0, ah + 2.0));
+            slips += 1;
+        }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            stats.simple_nodes += slips;
+            stats.detail_nodes += 1 + columns.len() as u64;
         }
     }
 }

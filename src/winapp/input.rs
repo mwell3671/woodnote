@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use woodnote::folders::{FolderTree, F_INBOX, F_SYSTEM, ROOT};
 use woodnote::layout::resize_dimensions;
 use woodnote::model::ItemKind;
-use woodnote::settings::{CanvasMode, CanvasPreset, ViewMode};
+use woodnote::settings::{CanvasMode, CanvasPreset, CanvasRender, ViewMode};
 use woodnote::ui::layout::LayoutKind;
 use woodnote::ui::outline::RowKind;
 use woodnote::ui::physics::Vec2;
@@ -28,6 +28,44 @@ use super::{
     Action, DragDomain, DragState, EditorKind, EditorState, Modal, PanState, ResizeState, WinApp,
     IDC_EDITOR, IDC_SEARCH, WM_APP_EDIT_ENTER, WM_APP_EDIT_ESC,
 };
+
+type OutlineHit = (usize, String, f32, f32, f32, f32);
+
+/// Resolve painted geometry to the real `core.rows` index. `hits` contains only whole
+/// visible rows, so its position must never be used as a row index after scrolling.
+fn outline_row_hit(
+    hits: &[OutlineHit],
+    content: (f32, f32, f32, f32),
+    x: f32,
+    y: f32,
+) -> Option<usize> {
+    let (cx, cy, cw, ch) = content;
+    if x < cx || x > cx + cw || y < cy + 4.0 || y > cy + ch - 2.0 {
+        return None;
+    }
+    hits.iter()
+        .find(|(_, _, rx, ry, rw, rh)| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+        .map(|(row, _, _, _, _, _)| *row)
+}
+
+fn outline_target_from_hits(
+    hits: &[OutlineHit],
+    y: f32,
+    dragged_key: &str,
+    tree: &FolderTree,
+) -> Option<String> {
+    let (_, key, _, _, _, _) = hits
+        .iter()
+        .find(|(_, _, _, ry, _, rh)| y >= *ry && y <= ry + rh)?;
+    if key == dragged_key {
+        return None;
+    }
+    if tree.contains(key) && !tree.is_in_subtree(dragged_key, key) {
+        Some(key.clone())
+    } else {
+        None
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -904,37 +942,11 @@ impl WinApp {
     }
 
     fn outline_row_at(&self, x: f32, y: f32) -> Option<usize> {
-        let (cx, cy, cw, ch) = self.outline_content;
-        if x < cx || x > cx + cw || y < cy + 4.0 || y > cy + ch - 2.0 {
-            return None;
-        }
-        self.outline_hits
-            .iter()
-            .position(|(_, rx, ry, rw, rh)| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh)
+        outline_row_hit(&self.outline_hits, self.outline_content, x, y)
     }
 
     fn outline_target_at(&self, y: f32, dragged_key: &str, tree: &FolderTree) -> Option<String> {
-        let (_, _, _, _, rh) = self
-            .outline_hits
-            .iter()
-            .find(|(_, _, ry, _, rh)| y >= *ry && y <= ry + rh)?;
-        let _ = rh;
-        let key = self
-            .outline_hits
-            .iter()
-            .find(|(_, _, ry, _, rh)| y >= *ry && y <= ry + rh)
-            .map(|(k, _, _, _, _)| k.clone())?;
-        if key == dragged_key {
-            return None;
-        }
-        if tree.contains(&key) {
-            if tree.is_in_subtree(dragged_key, &key) {
-                return None;
-            }
-            Some(key)
-        } else {
-            None
-        }
+        outline_target_from_hits(&self.outline_hits, y, dragged_key, tree)
     }
 
     fn canvas_node_at(&self, x: f32, y: f32) -> Option<(String, LayoutKind)> {
@@ -1275,7 +1287,7 @@ impl WinApp {
             None
         } else if self.core.settings.view == ViewMode::Outline {
             self.outline_row_at(mx, my)
-                .and_then(|i| self.outline_hits.get(i).map(|x| x.0.clone()))
+                .and_then(|i| self.core.rows.get(i).map(|r| r.key.clone()))
         } else {
             self.canvas_node_at(mx, my).map(|x| x.0)
         };
@@ -1748,7 +1760,7 @@ impl WinApp {
             }
             ViewMode::Canvas => {
                 let view_bottom = self.client_h as f32 - 30.0;
-                if my < self.canvas_view_top() + 2.0 || my > view_bottom {
+                if my < super::CANVAS_CLIP_TOP || my > view_bottom {
                     return;
                 }
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
@@ -1849,6 +1861,30 @@ impl WinApp {
         }
         let Some(drag) = self.drag.take() else { return };
         if !drag.active {
+            // In the default paper folio a plain click on a rail slip opens that branch in
+            // place of the current folio. (The spring branch view keeps its original click.)
+            if drag.domain == DragDomain::Canvas
+                && drag.kind == LayoutKind::Folder
+                && self.core.settings.canvas_render == CanvasRender::Paper
+                && self.core.settings.view == ViewMode::Canvas
+                && woodnote::ui::presentation::folio_active(&self.core.layout)
+                && !self.core.canvas_is_expanded(&drag.key)
+                && !self.core.is_initial_grouping()
+            {
+                let children = self.core.active_folders().ordered_children(ROOT);
+                let chosen = drag.key.clone();
+                self.core.canvas_collapsed.clear();
+                for id in children {
+                    if id != chosen {
+                        self.core.canvas_collapsed.insert(id);
+                    }
+                }
+                self.core.rebuild(true);
+                let _ = self.core.save_canvas_state();
+                self.selected = Some(chosen);
+                self.refit_canvas();
+                self.ensure_timer();
+            }
             self.invalidate();
             return;
         }
@@ -2333,6 +2369,21 @@ impl WinApp {
                 ],
             ),
             MenuItem::submenu(
+                "画布样式",
+                vec![
+                    MenuItem::check(
+                        "纸叶",
+                        C::SetCanvasRender(CanvasRender::Paper),
+                        settings.canvas_render == CanvasRender::Paper,
+                    ),
+                    MenuItem::check(
+                        "枝图",
+                        C::SetCanvasRender(CanvasRender::Branch),
+                        settings.canvas_render == CanvasRender::Branch,
+                    ),
+                ],
+            ),
+            MenuItem::submenu(
                 "画布背景",
                 vec![
                     MenuItem::item("选择本地图片…", C::SelectBackground),
@@ -2384,87 +2435,25 @@ impl WinApp {
         key: &str,
         kind: LayoutKindOrRow,
     ) -> Option<Vec<super::menu::MenuItem>> {
-        use super::menu::{MenuCommand as C, MenuItem};
-        let key = key.to_string();
-        if kind == LayoutKindOrRow::App {
-            let item = self.core.item(&key)?;
-            let located = woodnote::launch::file_location(item).is_some();
-            let mut items = Vec::new();
-            if item.kind == ItemKind::Other {
-                items.push(MenuItem::item("打开所在位置", C::Launch(key.clone())));
-            } else if item.launchable() {
-                items.push(MenuItem::item("启动", C::Launch(key.clone())).shortcut("Enter"));
-            }
-            items
-                .push(MenuItem::item("复制文件地址", C::CopyPath(key.clone())).enabled_if(located));
-            items.push(
-                MenuItem::item("打开文件所在位置", C::OpenLocation(key.clone()))
-                    .enabled_if(located),
-            );
-            items.push(MenuItem::separator());
-            items.push(MenuItem::item("编辑备注…", C::EditNotes(key.clone())).shortcut("F2"));
-            items.push(MenuItem::submenu(
-                "移动到文件夹",
-                self.editable_move_targets()
-                    .into_iter()
-                    .map(|(target, label)| {
-                        MenuItem::item(
-                            label,
-                            C::MoveItem {
-                                key: key.clone(),
-                                target,
-                            },
-                        )
-                    })
-                    .collect(),
-            ));
-            items.push(MenuItem::separator());
-            items.push(MenuItem::item(
-                if item.hidden {
-                    "取消隐藏"
-                } else {
-                    "隐藏此项"
-                },
-                C::ToggleItemHidden(key),
-            ));
-            return Some(items);
-        }
-        let is_root = key == ROOT;
-        let editable = !FolderTree::protected(&key) && !is_root;
-        let mut items = Vec::new();
-        if is_root {
-            items.push(MenuItem::item("新建顶层文件夹", C::NewSubfolder(key)));
-            return Some(items);
-        }
-        items.push(MenuItem::item("新建子文件夹", C::NewSubfolder(key.clone())));
-        items.push(
-            MenuItem::item("重命名", C::RenameFolder(key.clone()))
-                .shortcut("F2")
-                .enabled_if(editable),
-        );
-        items.push(
-            MenuItem::item("删除文件夹…", C::DeleteFolder(key.clone()))
-                .shortcut("Delete")
-                .enabled_if(editable),
-        );
-        items.push(MenuItem::separator());
-        items.push(MenuItem::item("上移", C::MoveFolderUp(key.clone())).enabled_if(editable));
-        items.push(MenuItem::item("下移", C::MoveFolderDown(key.clone())).enabled_if(editable));
-        items.push(MenuItem::separator());
+        let item = self.core.item(key);
+        let located = item.is_some_and(|it| woodnote::launch::file_location(it).is_some());
         let expanded = if self.core.settings.view == ViewMode::Canvas {
-            self.core.canvas_is_expanded(&key)
+            self.core.canvas_is_expanded(key)
         } else {
             self.core
                 .folders
-                .get(&key)
+                .get(key)
                 .map(|f| f.expanded)
                 .unwrap_or(true)
         };
-        items.push(MenuItem::item(
-            if expanded { "折叠" } else { "展开" },
-            C::ToggleFolderExpanded(key),
-        ));
-        Some(items)
+        build_context_menu(
+            key,
+            kind,
+            item,
+            located,
+            self.editable_move_targets(),
+            expanded,
+        )
     }
 
     fn menu_click(&mut self, mx: f32, my: f32) {
@@ -2586,6 +2575,20 @@ impl WinApp {
             C::SetCanvasDirection(direction) => {
                 let preset = CanvasPreset::new(direction, self.core.settings.canvas_preset.style);
                 self.apply_layout_preset(preset);
+            }
+            C::SetCanvasRender(render) => {
+                let old = self.core.settings.canvas_render;
+                self.core.settings.canvas_render = render;
+                self.core.rebuild(true);
+                if let Err(e) = self.core.save_settings() {
+                    self.core.settings.canvas_render = old;
+                    self.core.rebuild(true);
+                    self.set_status(e, true);
+                } else {
+                    self.set_status(format!("画布样式已切换为「{}」", render.label()), false);
+                }
+                self.refit_canvas();
+                self.ensure_timer();
             }
             C::DeepScan => {
                 if self.deep_rx.is_some() {
@@ -3031,5 +3034,237 @@ enum LayoutKindOrRow {
     App,
 }
 
+fn build_context_menu(
+    key: &str,
+    kind: LayoutKindOrRow,
+    item: Option<&woodnote::model::AppItem>,
+    located: bool,
+    move_targets: Vec<(String, String)>,
+    expanded: bool,
+) -> Option<Vec<super::menu::MenuItem>> {
+    use super::menu::{MenuCommand as C, MenuItem};
+    let key = key.to_string();
+    if kind == LayoutKindOrRow::App {
+        let item = item?;
+        let mut items = Vec::new();
+        if item.kind == ItemKind::Other {
+            items.push(MenuItem::item("打开所在位置", C::Launch(key.clone())));
+        } else if item.launchable() {
+            items.push(MenuItem::item("启动", C::Launch(key.clone())).shortcut("Enter"));
+        }
+        items.push(MenuItem::item("复制文件地址", C::CopyPath(key.clone())).enabled_if(located));
+        items.push(
+            MenuItem::item("打开文件所在位置", C::OpenLocation(key.clone())).enabled_if(located),
+        );
+        items.push(MenuItem::separator());
+        items.push(MenuItem::item("编辑备注…", C::EditNotes(key.clone())).shortcut("F2"));
+        items.push(MenuItem::submenu(
+            "移动到文件夹",
+            move_targets
+                .into_iter()
+                .map(|(target, label)| {
+                    MenuItem::item(
+                        label,
+                        C::MoveItem {
+                            key: key.clone(),
+                            target,
+                        },
+                    )
+                })
+                .collect(),
+        ));
+        items.push(MenuItem::separator());
+        items.push(MenuItem::item(
+            if item.hidden {
+                "取消隐藏"
+            } else {
+                "隐藏此项"
+            },
+            C::ToggleItemHidden(key),
+        ));
+        return Some(items);
+    }
+    let is_root = key == ROOT;
+    let editable = !FolderTree::protected(&key) && !is_root;
+    let mut items = Vec::new();
+    if is_root {
+        items.push(MenuItem::item("新建顶层文件夹", C::NewSubfolder(key)));
+        return Some(items);
+    }
+    items.push(MenuItem::item("新建子文件夹", C::NewSubfolder(key.clone())));
+    items.push(
+        MenuItem::item("重命名", C::RenameFolder(key.clone()))
+            .shortcut("F2")
+            .enabled_if(editable),
+    );
+    items.push(
+        MenuItem::item("删除文件夹…", C::DeleteFolder(key.clone()))
+            .shortcut("Delete")
+            .enabled_if(editable),
+    );
+    items.push(MenuItem::separator());
+    items.push(MenuItem::item("上移", C::MoveFolderUp(key.clone())).enabled_if(editable));
+    items.push(MenuItem::item("下移", C::MoveFolderDown(key.clone())).enabled_if(editable));
+    items.push(MenuItem::separator());
+    items.push(MenuItem::item(
+        if expanded { "折叠" } else { "展开" },
+        C::ToggleFolderExpanded(key),
+    ));
+    Some(items)
+}
+
 // Keep constants used by menus visible to rust-analyzer and future edits.
 const _USED: [i32; 0] = [];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use woodnote::catalog::Catalog;
+    use woodnote::model::{AppItem, ItemKind};
+    use woodnote::ui::outline::{build_outline, OutlineRow, RowKind};
+    use woodnote::view::{build_view, ViewOptions};
+
+    #[test]
+    fn scrolled_outline_hits_resolve_real_rows_and_matching_context_menus() {
+        let tree = FolderTree::default_tree();
+        let mut catalog = Catalog::new();
+        for (f_idx, folder) in ["cat01", "cat02", "cat03", "cat04", "cat05", "cat06"]
+            .iter()
+            .enumerate()
+        {
+            for a in 0..18 {
+                let id = format!("app-{f_idx:02}-{a:02}");
+                catalog.items.push(AppItem {
+                    id: id.clone(),
+                    kind: ItemKind::Exe,
+                    name: format!("Tool {f_idx:02}-{a:02}"),
+                    folder_id: folder.to_string(),
+                    target: format!("C:\\Demo\\{id}.exe"),
+                    args: String::new(),
+                    notes: "note".into(),
+                    hidden: false,
+                    pinned: true,
+                    folder_locked: false,
+                    status: "normal".into(),
+                    version: String::new(),
+                    publisher: String::new(),
+                    source: "test".into(),
+                });
+            }
+        }
+        let view = build_view(&catalog, &tree, &ViewOptions::default());
+        let rows: Vec<OutlineRow> = build_outline(&catalog, &tree, &view);
+        assert!(rows.len() > 100);
+        let metrics = super::super::paper::outline_metrics(&rows, None);
+        let content = (56.0, 86.0, 1128.0, 630.0);
+        let rows_top = content.1 + 101.0;
+        let rows_bottom = content.1 + content.3 - 22.0;
+        let visible_h = rows_bottom - rows_top;
+        let total: f32 = metrics.iter().map(|m| m.2).sum();
+        let max_scroll = (total - visible_h).max(0.0);
+        assert!(max_scroll > 500.0);
+
+        // Test several scroll positions: near top, exact middle, and near bottom. Also put
+        // the root row into the visible list explicitly to verify root-menu mapping.
+        for frac in [0.35f32, 0.5, 0.85] {
+            let scroll = max_scroll * frac;
+            let mut hits: Vec<OutlineHit> = Vec::new();
+            let mut y = rows_top - scroll;
+            for (i, row) in rows.iter().enumerate() {
+                let (rh, mt, advance) = metrics[i];
+                let top = y + mt;
+                let bottom = top + rh;
+                y += advance;
+                if top >= rows_top - 0.5 && bottom <= rows_bottom + 0.5 {
+                    hits.push((
+                        i,
+                        row.key.clone(),
+                        content.0 + 42.0,
+                        top,
+                        content.2 - 84.0,
+                        rh,
+                    ));
+                }
+            }
+            assert!(hits.len() < rows.len() / 2);
+            assert!(hits[0].0 > 1, "scroll must skip the leading rows");
+            let mut saw_app = false;
+            let mut saw_folder = false;
+            for (_, hit_key, rx, ry, rw, rh) in &hits {
+                let cx = rx + rw * 0.5;
+                let cy = ry + rh * 0.5;
+                let idx =
+                    outline_row_hit(&hits, content, cx, cy).expect("painted row centre must hit");
+                let row = &rows[idx];
+                assert_eq!(&row.key, hit_key, "hit resolved the wrong core.rows row");
+                let (kind, item, located) = match row.kind {
+                    RowKind::App => {
+                        saw_app = true;
+                        (
+                            LayoutKindOrRow::App,
+                            row.item_index.and_then(|i| catalog.items.get(i)),
+                            true,
+                        )
+                    }
+                    _ => {
+                        saw_folder |= row.kind == RowKind::Folder;
+                        (LayoutKindOrRow::Folder, None, false)
+                    }
+                };
+                let menu = build_context_menu(&row.key, kind, item, located, vec![], row.expanded)
+                    .unwrap();
+                let labels: Vec<&str> = menu.iter().map(|m| m.label.as_str()).collect();
+                match row.kind {
+                    RowKind::App => {
+                        assert!(
+                            labels.contains(&"编辑备注…"),
+                            "app row {idx} got menu {labels:?}"
+                        );
+                        assert!(!labels.contains(&"新建顶层文件夹"));
+                    }
+                    RowKind::Folder => {
+                        assert!(
+                            labels.contains(&"重命名"),
+                            "folder row {idx} got menu {labels:?}"
+                        );
+                        assert!(!labels.contains(&"编辑备注…"));
+                    }
+                    RowKind::Root => {
+                        assert!(labels.contains(&"新建顶层文件夹"));
+                    }
+                }
+                if row.kind == RowKind::Folder {
+                    assert_eq!(
+                        outline_target_from_hits(&hits, cy, "some-other-folder", &tree).as_deref(),
+                        Some(row.key.as_str()),
+                        "drop target must use the visible folder's real key"
+                    );
+                }
+            }
+            assert!(saw_app && saw_folder);
+            // Header / outside-page points must not hit any row.
+            assert_eq!(
+                outline_row_hit(&hits, content, 40.0, rows_top + 100.0),
+                None
+            );
+        }
+
+        // Root row mapping when root is part of painted geometry.
+        let root = &rows[0];
+        assert_eq!(root.kind, RowKind::Root);
+        let root_hits: Vec<OutlineHit> = vec![(0, root.key.clone(), 98.0, 187.0, 1044.0, 48.0)];
+        let idx = outline_row_hit(&root_hits, content, 200.0, 210.0).unwrap();
+        assert_eq!(idx, 0);
+        let root_menu = build_context_menu(
+            &root.key,
+            LayoutKindOrRow::Folder,
+            None,
+            false,
+            vec![],
+            true,
+        )
+        .unwrap();
+        assert_eq!(root_menu[0].label, "新建顶层文件夹");
+        assert!(!root_menu.iter().any(|m| m.label == "编辑备注…"));
+    }
+}
