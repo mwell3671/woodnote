@@ -95,6 +95,7 @@ const BY_NAME: &[(&str, &[&str])] = &[
             "paradox launcher",
             "solitaire",
             "solitaire & casual games",
+            "siglusengine steam",
             "骑马与砍杀",
             "网易发烧游戏",
             "发烧游戏",

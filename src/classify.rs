@@ -3092,11 +3092,24 @@ mod tests {
 
     #[test]
     fn bare_steam_name_alias_no_longer_steals_engine_suffix() {
+        // The real CLANNAD engine is curated explicitly in app_catalog, not via a bare "steam" word.
         assert_eq!(
             classify(&item(
                 ItemKind::Exe,
                 "SiglusEngine_Steam",
                 r"E:\BaiduNetdiskDownload\CLANNAD\CLANNAD\SiglusEngine_Steam.exe",
+                "",
+            )),
+            Some(CAT_GAMES)
+        );
+        assert!(NAME_ALIASES
+            .iter()
+            .all(|(_, terms)| !terms.contains(&"steam")));
+        assert_eq!(
+            classify(&item(
+                ItemKind::Exe,
+                "MysteryRenderer_Steam",
+                r"D:\Apps\renderer\MysteryRenderer_Steam.exe",
                 "",
             )),
             None
