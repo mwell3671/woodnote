@@ -41,59 +41,31 @@ pub(super) fn draw_text_highlighted(
         g.draw_text_aligned(x, y, w, h, text, size, color, alpha, bold, align);
         return;
     }
-    let mut cursor = 0usize;
-    let mut pen_x = x;
+    if ranges.len() == 1 && ranges[0] == (0, text.len()) {
+        g.draw_text_aligned(x, y, w, h, text, size, highlight, alpha, bold, align);
+        return;
+    }
+    // Lay out the full string once so kerning and glyph advances match normal rows, then
+    // tint only the matched slices at their measured offsets.
+    g.draw_text_aligned(x, y, w, h, text, size, color, alpha, bold, align);
     for &(start, end) in ranges {
-        if start < cursor
-            || end <= start
+        if end <= start
             || end > text.len()
             || !text.is_char_boundary(start)
             || !text.is_char_boundary(end)
         {
             continue;
         }
-        if start > cursor {
-            let segment = &text[cursor..start];
-            g.draw_text_aligned(
-                pen_x,
-                y,
-                (x + w - pen_x).max(1.0),
-                h,
-                segment,
-                size,
-                color,
-                alpha,
-                bold,
-                0,
-            );
-            pen_x += g.measure_text(segment, size, bold);
-        }
-        let segment = &text[start..end];
+        let offset = g.measure_text(&text[..start], size, bold);
+        let pen_x = x + offset;
         g.draw_text_aligned(
             pen_x,
             y,
             (x + w - pen_x).max(1.0),
             h,
-            segment,
+            &text[start..end],
             size,
             highlight,
-            alpha,
-            bold,
-            0,
-        );
-        pen_x += g.measure_text(segment, size, bold);
-        cursor = end;
-    }
-    if cursor < text.len() {
-        let segment = &text[cursor..];
-        g.draw_text_aligned(
-            pen_x,
-            y,
-            (x + w - pen_x).max(1.0),
-            h,
-            segment,
-            size,
-            color,
             alpha,
             bold,
             0,
