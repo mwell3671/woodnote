@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>木笺 · 文件夹树（静态样稿）</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="stage">
+
+  <!-- 顶栏（文件夹树：无生命/编辑切换） -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-seal">笺</span>
+      <span class="brand-name">木笺</span>
+    </div>
+    <nav class="views">
+      <span class="view active">文件夹树</span>
+      <span class="view">瀑布树图</span>
+    </nav>
+    <div class="search">
+      <svg class="icon" width="15" height="15" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" class="icon-stroke"/><path d="M10.4 10.4 14 14" class="icon-stroke"/></svg>
+      <span>搜索软件、备注、发布者…</span>
+    </div>
+    <div class="actions">
+      <button class="btn-refresh" type="button">
+        <svg class="icon" width="15" height="15" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.5-3.6" class="icon-stroke"/><path d="M12.2 1.9v3.1H9.1" class="icon-stroke"/></svg>
+        <span>刷新</span>
+      </button>
+      <button class="btn-new" type="button">
+        <svg class="icon" width="11" height="11" viewBox="0 0 12 12"><path d="M6 1.5v9M1.5 6h9" class="icon-stroke" stroke-width="1.8"/></svg>
+        <span>新建</span>
+      </button>
+      <button class="tb-more" type="button">
+        <svg class="icon" width="14" height="14" viewBox="0 0 16 16"><circle cx="3.4" cy="8" r="1.35" fill="currentColor"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/><circle cx="12.6" cy="8" r="1.35" fill="currentColor"/></svg>
+        <span>更多</span>
+      </button>
+      <span class="window-sep"></span>
+      <button class="win-btn" type="button" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1.5 6.5h9" class="icon-stroke" stroke-width="1.4"/></svg></button>
+      <button class="win-btn" type="button" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" class="icon-stroke" stroke-width="1.4"/></svg></button>
+      <button class="win-btn close" type="button" aria-label="关闭"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.2 2.2l7.6 7.6M9.8 2.2 2.2 9.8" class="icon-stroke" stroke-width="1.5"/></svg></button>
+    </div>
+  </header>
+
+  <!-- 纸本目录页 -->
+  <main class="sheet">
+    <div class="sheet-head">
+      <div>
+        <div class="kicker">WOODNOTE / CATALOGUE</div>
+        <h1 class="sheet-title">文件夹</h1>
+      </div>
+      <div class="spacer"></div>
+      <div class="head-count">
+        <span class="num">54</span>
+        <span class="unit">项 · 全部软件</span>
+      </div>
+      <button class="head-btn" type="button">
+        <span>本地分类</span>
+        <svg class="icon caret" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.6l3 3 3-3" class="icon-stroke" stroke-width="1.4"/></svg>
+      </button>
+    </div>
+
+    <div class="tree">
+      <div class="root-row">
+        <span class="mini-seal">笺</span>
+        <span class="label">全部软件</span>
+        <span class="total">54</span>
+      </div>
+
+      <section class="c01">
+        <div class="folder-head selected">
+          <svg class="icon folder-caret" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.2l3 3 3-3" class="icon-stroke" stroke-width="1.5"/></svg>
+          <span class="folder-mark"></span>
+          <span class="folder-name">办公与学习</span>
+          <span class="folder-count">7</span>
+        </div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Obsidian</span><span class="note">Markdown 笔记库放在 D 盘；每周日备份到移动硬盘</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Notion</span><span class="note">商店应用</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Zotero</span><span class="note">论文文献库；PDF 附件按月归档</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Anki</span><span class="note">背单词牌组每天 20 张</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">LibreOffice</span><span class="note">应用</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Logseq</span><span class="note">日志和项目大纲</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Typora</span><span class="note">纯文本写作</span></div>
+        <div class="folder-rule"></div>
+      </section>
+
+      <section class="c02">
+        <div class="folder-head">
+          <svg class="icon folder-caret" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.2l3 3 3-3" class="icon-stroke" stroke-width="1.5"/></svg>
+          <span class="folder-mark"></span>
+          <span class="folder-name">开发与数据</span>
+          <span class="folder-count">8</span>
+        </div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Visual Studio Code</span><span class="note">工作区配置已同步；常用扩展清单在 README</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">RustRover</span><span class="note">应用</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">Git</span><span class="note">开发工具</span></div>
+        <div class="app-row"><span class="dot"></span><span class="app-name">DBeaver</span><span class="note">连接配置在密码管理器里另存</span></div>
+        <div class="folder-rule"></div>
+      </section>
+    </div>
+
+    <div class="scrollbar"><div class="thumb"></div></div>
+  </main>
+
+  <footer class="statusbar">
+    <span class="left">本地示例清单 · 所有数据只保存在这台电脑</span>
+    <span class="right">54 项 · 全部列出</span>
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>木笺 · 217 项全开（静态样稿）</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="stage">
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-seal">笺</span>
+      <span class="brand-name">木笺</span>
+    </div>
+    <nav class="views">
+      <span class="view">文件夹树</span>
+      <span class="view active">瀑布树图</span>
+    </nav>
+    <div class="mode-switch">
+      <span class="mode active">生命</span>
+      <span class="mode">编辑</span>
+    </div>
+    <div class="search">
+      <svg class="icon" width="15" height="15" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" class="icon-stroke"/><path d="M10.4 10.4 14 14" class="icon-stroke"/></svg>
+      <span>搜索软件、备注、发布者…</span>
+    </div>
+    <div class="actions">
+      <button class="btn-refresh" type="button">
+        <svg class="icon" width="15" height="15" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.5-3.6" class="icon-stroke"/><path d="M12.2 1.9v3.1H9.1" class="icon-stroke"/></svg>
+        <span>刷新</span>
+      </button>
+      <button class="btn-new" type="button">
+        <svg class="icon" width="11" height="11" viewBox="0 0 12 12"><path d="M6 1.5v9M1.5 6h9" class="icon-stroke" stroke-width="1.8"/></svg>
+        <span>新建</span>
+      </button>
+      <button class="tb-more" type="button">
+        <svg class="icon" width="14" height="14" viewBox="0 0 16 16"><circle cx="3.4" cy="8" r="1.35" fill="currentColor"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/><circle cx="12.6" cy="8" r="1.35" fill="currentColor"/></svg>
+        <span>更多</span>
+      </button>
+      <span class="window-sep"></span>
+      <button class="win-btn" type="button" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1.5 6.5h9" class="icon-stroke" stroke-width="1.4"/></svg></button>
+      <button class="win-btn" type="button" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" class="icon-stroke" stroke-width="1.4"/></svg></button>
+      <button class="win-btn close" type="button" aria-label="关闭"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.2 2.2l7.6 7.6M9.8 2.2 2.2 9.8" class="icon-stroke" stroke-width="1.5"/></svg></button>
+    </div>
+  </header>
+
+  <!-- 画布控制 -->
+  <div class="canvas-controls">
+    <div class="pill-group">
+      <span class="pill-seg">合枝</span>
+      <span class="pill-seg active">开枝</span>
+    </div>
+    <div class="layout-pick">
+      <span class="label">布局</span>
+      <span class="layout-pill">
+        <span class="dot"></span>
+        <span>居中 · 互斥</span>
+        <svg class="icon" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.6l3 3 3-3" class="icon-stroke" stroke-width="1.4"/></svg>
+      </span>
+    </div>
+  </div>
+
+  <!-- 墨印到十条分支的枝线 -->
+  <svg class="branches" width="1240" height="760" viewBox="0 0 1240 760" aria-hidden="true">
+    <path d="M 548 170 C 407.6 150 211.0 150 80 194" stroke="#7C4321" stroke-width="1.8" opacity=".82"/>
+    <path d="M 548 170 C 440.9 150 291.0 150 191 194" stroke="#B23026" stroke-width="2.4"/>
+    <path d="M 548 170 C 474.2 150 370.9 150 302 194" stroke="#55612D" stroke-width="1.8" opacity=".82"/>
+    <path d="M 548 170 C 507.5 150 450.8 150 413 194" stroke="#2F6251" stroke-width="1.8" opacity=".82"/>
+    <path d="M 548 170 C 540.8 150 530.7 150 524 194" stroke="#2E5878" stroke-width="1.8" opacity=".82"/>
+    <path d="M 692 170 C 699.2 150 709.3 150 716 194" stroke="#293454" stroke-width="1.8" opacity=".82"/>
+    <path d="M 692 170 C 732.5 150 789.2 150 827 194" stroke="#5A3353" stroke-width="1.8" opacity=".82"/>
+    <path d="M 692 170 C 765.8 150 869.1 150 938 194" stroke="#7C2A44" stroke-width="1.8" opacity=".82"/>
+    <path d="M 692 170 C 799.1 150 949.0 150 1049 194" stroke="#7C4321" stroke-width="1.8" opacity=".82"/>
+    <path d="M 692 170 C 832.4 150 1029.0 150 1160 194" stroke="#87631D" stroke-width="1.8" opacity=".82"/>
+    <g><circle cx="80" cy="194" r="3.4" fill="#7C4321"/><circle cx="191" cy="194" r="3.4" fill="#87631D"/><circle cx="302" cy="194" r="3.4" fill="#55612D"/><circle cx="413" cy="194" r="3.4" fill="#2F6251"/><circle cx="524" cy="194" r="3.4" fill="#2E5878"/><circle cx="716" cy="194" r="3.4" fill="#293454"/><circle cx="827" cy="194" r="3.4" fill="#5A3353"/><circle cx="938" cy="194" r="3.4" fill="#7C2A44"/><circle cx="1049" cy="194" r="3.4" fill="#7C4321"/><circle cx="1160" cy="194" r="3.4" fill="#87631D"/></g>
+  </svg>
+
+  <!-- 根节点：紧凑墨印 -->
+  <div class="dense-root">
+    <div class="root-kicker">WOODNOTE</div>
+    <div class="root-stamp">笺</div>
+    <div class="root-title">木笺</div>
+    <div class="root-meta">
+      <span class="bar"></span>
+      <span class="serif-label">全部软件</span>
+      <span>·</span>
+      <span>217 项</span>
+    </div>
+  </div>
+
+  <!-- 十个分类纸列，217 张语义缩小小纸签 -->
+  <section class="dense-col c01" style="left:32px" aria-label="办公与学习 28 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">办公与学习</span><span class="dense-count">28</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 000</div>
+          <div class="dense-slip">Ledger App 001</div>
+          <div class="dense-slip">Ledger App 002</div>
+          <div class="dense-slip">Ledger App 003</div>
+          <div class="dense-slip">Ledger App 004</div>
+          <div class="dense-slip">Ledger App 005</div>
+          <div class="dense-slip">Ledger App 006</div>
+          <div class="dense-slip">Ledger App 007</div>
+          <div class="dense-slip">Ledger App 008</div>
+          <div class="dense-slip">Ledger App 009</div>
+          <div class="dense-slip">Ledger App 010</div>
+          <div class="dense-slip">Ledger App 011</div>
+          <div class="dense-slip">Ledger App 012</div>
+          <div class="dense-slip">Ledger App 013</div>
+          <div class="dense-slip">Ledger App 014</div>
+          <div class="dense-slip">Ledger App 015</div>
+          <div class="dense-slip">Ledger App 016</div>
+          <div class="dense-slip">Ledger App 017</div>
+          <div class="dense-slip">Ledger App 018</div>
+          <div class="dense-slip">Ledger App 019</div>
+          <div class="dense-slip">Ledger App 020</div>
+          <div class="dense-slip">Ledger App 021</div>
+          <div class="dense-slip">Ledger App 022</div>
+          <div class="dense-slip">Ledger App 023</div>
+          <div class="dense-slip">Ledger App 024</div>
+          <div class="dense-slip">Ledger App 025</div>
+          <div class="dense-slip">Ledger App 026</div>
+          <div class="dense-slip">Ledger App 027</div>
+    </div>
+  </section>
+  <section class="dense-col c02 selected" style="left:143px" aria-label="开发与数据 14 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">开发与数据</span><span class="dense-count">14</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 028</div>
+          <div class="dense-slip">Ledger App 029</div>
+          <div class="dense-slip">Ledger App 030</div>
+          <div class="dense-slip">Ledger App 031</div>
+          <div class="dense-slip">Ledger App 032</div>
+          <div class="dense-slip">Ledger App 033</div>
+          <div class="dense-slip">Ledger App 034</div>
+          <div class="dense-slip">Ledger App 035</div>
+          <div class="dense-slip">Ledger App 036</div>
+          <div class="dense-slip">Ledger App 037</div>
+          <div class="dense-slip">Ledger App 038</div>
+          <div class="dense-slip">Ledger App 039</div>
+          <div class="dense-slip">Ledger App 040</div>
+          <div class="dense-slip">Ledger App 041</div>
+    </div>
+  </section>
+  <section class="dense-col c03" style="left:254px" aria-label="设计与创作 11 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">设计与创作</span><span class="dense-count">11</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 042</div>
+          <div class="dense-slip">Ledger App 043</div>
+          <div class="dense-slip">Ledger App 044</div>
+          <div class="dense-slip">Ledger App 045</div>
+          <div class="dense-slip">Ledger App 046</div>
+          <div class="dense-slip">Ledger App 047</div>
+          <div class="dense-slip">Ledger App 048</div>
+          <div class="dense-slip">Ledger App 049</div>
+          <div class="dense-slip">Ledger App 050</div>
+          <div class="dense-slip">Ledger App 051</div>
+          <div class="dense-slip">Ledger App 052</div>
+    </div>
+  </section>
+  <section class="dense-col c04" style="left:365px" aria-label="网络与通讯 9 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">网络与通讯</span><span class="dense-count">9</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 053</div>
+          <div class="dense-slip">Ledger App 054</div>
+          <div class="dense-slip">Ledger App 055</div>
+          <div class="dense-slip">Ledger App 056</div>
+          <div class="dense-slip">Ledger App 057</div>
+          <div class="dense-slip">Ledger App 058</div>
+          <div class="dense-slip">Ledger App 059</div>
+          <div class="dense-slip">Ledger App 060</div>
+          <div class="dense-slip">Ledger App 061</div>
+    </div>
+  </section>
+  <section class="dense-col c05" style="left:476px" aria-label="影音与媒体 26 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">影音与媒体</span><span class="dense-count">26</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 062</div>
+          <div class="dense-slip">Ledger App 063</div>
+          <div class="dense-slip">Ledger App 064</div>
+          <div class="dense-slip">Ledger App 065</div>
+          <div class="dense-slip">Ledger App 066</div>
+          <div class="dense-slip">Ledger App 067</div>
+          <div class="dense-slip">Ledger App 068</div>
+          <div class="dense-slip">Ledger App 069</div>
+          <div class="dense-slip">Ledger App 070</div>
+          <div class="dense-slip">Ledger App 071</div>
+          <div class="dense-slip">Ledger App 072</div>
+          <div class="dense-slip">Ledger App 073</div>
+          <div class="dense-slip">Ledger App 074</div>
+          <div class="dense-slip">Ledger App 075</div>
+          <div class="dense-slip">Ledger App 076</div>
+          <div class="dense-slip">Ledger App 077</div>
+          <div class="dense-slip">Ledger App 078</div>
+          <div class="dense-slip">Ledger App 079</div>
+          <div class="dense-slip">Ledger App 080</div>
+          <div class="dense-slip">Ledger App 081</div>
+          <div class="dense-slip">Ledger App 082</div>
+          <div class="dense-slip">Ledger App 083</div>
+          <div class="dense-slip">Ledger App 084</div>
+          <div class="dense-slip">Ledger App 085</div>
+          <div class="dense-slip">Ledger App 086</div>
+          <div class="dense-slip">Ledger App 087</div>
+    </div>
+  </section>
+  <section class="dense-col c06" style="left:668px" aria-label="游戏与平台 15 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">游戏与平台</span><span class="dense-count">15</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 088</div>
+          <div class="dense-slip">Ledger App 089</div>
+          <div class="dense-slip">Ledger App 090</div>
+          <div class="dense-slip">Ledger App 091</div>
+          <div class="dense-slip">Ledger App 092</div>
+          <div class="dense-slip">Ledger App 093</div>
+          <div class="dense-slip">Ledger App 094</div>
+          <div class="dense-slip">Ledger App 095</div>
+          <div class="dense-slip">Ledger App 096</div>
+          <div class="dense-slip">Ledger App 097</div>
+          <div class="dense-slip">Ledger App 098</div>
+          <div class="dense-slip">Ledger App 099</div>
+          <div class="dense-slip">Ledger App 100</div>
+          <div class="dense-slip">Ledger App 101</div>
+          <div class="dense-slip">Ledger App 102</div>
+    </div>
+  </section>
+  <section class="dense-col c07" style="left:779px" aria-label="系统工具 12 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">系统工具</span><span class="dense-count">12</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 103</div>
+          <div class="dense-slip">Ledger App 104</div>
+          <div class="dense-slip">Ledger App 105</div>
+          <div class="dense-slip">Ledger App 106</div>
+          <div class="dense-slip">Ledger App 107</div>
+          <div class="dense-slip">Ledger App 108</div>
+          <div class="dense-slip">Ledger App 109</div>
+          <div class="dense-slip">Ledger App 110</div>
+          <div class="dense-slip">Ledger App 111</div>
+          <div class="dense-slip">Ledger App 112</div>
+          <div class="dense-slip">Ledger App 113</div>
+          <div class="dense-slip">Ledger App 114</div>
+    </div>
+  </section>
+  <section class="dense-col c08" style="left:890px" aria-label="安全与维护 22 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">安全与维护</span><span class="dense-count">22</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 115</div>
+          <div class="dense-slip">Ledger App 116</div>
+          <div class="dense-slip">Ledger App 117</div>
+          <div class="dense-slip">Ledger App 118</div>
+          <div class="dense-slip">Ledger App 119</div>
+          <div class="dense-slip">Ledger App 120</div>
+          <div class="dense-slip">Ledger App 121</div>
+          <div class="dense-slip">Ledger App 122</div>
+          <div class="dense-slip">Ledger App 123</div>
+          <div class="dense-slip">Ledger App 124</div>
+          <div class="dense-slip">Ledger App 125</div>
+          <div class="dense-slip">Ledger App 126</div>
+          <div class="dense-slip">Ledger App 127</div>
+          <div class="dense-slip">Ledger App 128</div>
+          <div class="dense-slip">Ledger App 129</div>
+          <div class="dense-slip">Ledger App 130</div>
+          <div class="dense-slip">Ledger App 131</div>
+          <div class="dense-slip">Ledger App 132</div>
+          <div class="dense-slip">Ledger App 133</div>
+          <div class="dense-slip">Ledger App 134</div>
+          <div class="dense-slip">Ledger App 135</div>
+          <div class="dense-slip">Ledger App 136</div>
+    </div>
+  </section>
+  <section class="dense-col c09" style="left:1001px" aria-label="系统自带 37 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">系统自带</span><span class="dense-count">37</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 137</div>
+          <div class="dense-slip">Ledger App 138</div>
+          <div class="dense-slip">Ledger App 139</div>
+          <div class="dense-slip">Ledger App 140</div>
+          <div class="dense-slip">Ledger App 141</div>
+          <div class="dense-slip">Ledger App 142</div>
+          <div class="dense-slip">Ledger App 143</div>
+          <div class="dense-slip">Ledger App 144</div>
+          <div class="dense-slip">Ledger App 145</div>
+          <div class="dense-slip">Ledger App 146</div>
+          <div class="dense-slip">Ledger App 147</div>
+          <div class="dense-slip">Ledger App 148</div>
+          <div class="dense-slip">Ledger App 149</div>
+          <div class="dense-slip">Ledger App 150</div>
+          <div class="dense-slip">Ledger App 151</div>
+          <div class="dense-slip">Ledger App 152</div>
+          <div class="dense-slip">Ledger App 153</div>
+          <div class="dense-slip">Ledger App 154</div>
+          <div class="dense-slip">Ledger App 155</div>
+          <div class="dense-slip">Ledger App 156</div>
+          <div class="dense-slip">Ledger App 157</div>
+          <div class="dense-slip">Ledger App 158</div>
+          <div class="dense-slip">Ledger App 159</div>
+          <div class="dense-slip">Ledger App 160</div>
+          <div class="dense-slip">Ledger App 161</div>
+          <div class="dense-slip">Ledger App 162</div>
+          <div class="dense-slip">Ledger App 163</div>
+          <div class="dense-slip">Ledger App 164</div>
+          <div class="dense-slip">Ledger App 165</div>
+          <div class="dense-slip">Ledger App 166</div>
+          <div class="dense-slip">Ledger App 167</div>
+          <div class="dense-slip">Ledger App 168</div>
+          <div class="dense-slip">Ledger App 169</div>
+          <div class="dense-slip">Ledger App 170</div>
+          <div class="dense-slip">Ledger App 171</div>
+          <div class="dense-slip">Ledger App 172</div>
+          <div class="dense-slip">Ledger App 173</div>
+    </div>
+  </section>
+  <section class="dense-col c10" style="left:1112px" aria-label="待分类 43 项">
+    <div class="dense-head"><span class="dense-mark"></span><span class="dense-name">待分类</span><span class="dense-count">43</span></div>
+    <div class="dense-list">
+          <div class="dense-slip">Ledger App 174</div>
+          <div class="dense-slip">Ledger App 175</div>
+          <div class="dense-slip">Ledger App 176</div>
+          <div class="dense-slip">Ledger App 177</div>
+          <div class="dense-slip">Ledger App 178</div>
+          <div class="dense-slip">Ledger App 179</div>
+          <div class="dense-slip">Ledger App 180</div>
+          <div class="dense-slip">Ledger App 181</div>
+          <div class="dense-slip">Ledger App 182</div>
+          <div class="dense-slip">Ledger App 183</div>
+          <div class="dense-slip">Ledger App 184</div>
+          <div class="dense-slip">Ledger App 185</div>
+          <div class="dense-slip">Ledger App 186</div>
+          <div class="dense-slip">Ledger App 187</div>
+          <div class="dense-slip">Ledger App 188</div>
+          <div class="dense-slip">Ledger App 189</div>
+          <div class="dense-slip">Ledger App 190</div>
+          <div class="dense-slip">Ledger App 191</div>
+          <div class="dense-slip">Ledger App 192</div>
+          <div class="dense-slip">Ledger App 193</div>
+          <div class="dense-slip">Ledger App 194</div>
+          <div class="dense-slip">Ledger App 195</div>
+          <div class="dense-slip">Ledger App 196</div>
+          <div class="dense-slip">Ledger App 197</div>
+          <div class="dense-slip">Ledger App 198</div>
+          <div class="dense-slip">Ledger App 199</div>
+          <div class="dense-slip">Ledger App 200</div>
+          <div class="dense-slip">Ledger App 201</div>
+          <div class="dense-slip">Ledger App 202</div>
+          <div class="dense-slip">Ledger App 203</div>
+          <div class="dense-slip">Ledger App 204</div>
+          <div class="dense-slip">Ledger App 205</div>
+          <div class="dense-slip">Ledger App 206</div>
+          <div class="dense-slip">Ledger App 207</div>
+          <div class="dense-slip">Ledger App 208</div>
+          <div class="dense-slip">Ledger App 209</div>
+          <div class="dense-slip">Ledger App 210</div>
+          <div class="dense-slip">Ledger App 211</div>
+          <div class="dense-slip">Ledger App 212</div>
+          <div class="dense-slip">Ledger App 213</div>
+          <div class="dense-slip">Ledger App 214</div>
+          <div class="dense-slip">Ledger App 215</div>
+          <div class="dense-slip">Ledger App 216</div>
+    </div>
+  </section>
+
+  <footer class="statusbar">
+    <span class="left">本地示例清单 · 所有数据只保存在这台电脑</span>
+    <span class="right">217 项 · 生命模式 · 动效关</span>
+  </footer>
+</div>
+</body>
+</html>

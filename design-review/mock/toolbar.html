@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>木笺 · 顶栏与菜单（静态样稿）</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+<div class="stage">
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-seal">笺</span>
+      <span class="brand-name">木笺</span>
+    </div>
+    <nav class="views">
+      <span class="view">文件夹树</span>
+      <span class="view active">瀑布树图</span>
+    </nav>
+    <div class="mode-switch">
+      <span class="mode active">生命</span>
+      <span class="mode">编辑</span>
+    </div>
+    <div class="search">
+      <svg class="icon" width="15" height="15" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" class="icon-stroke"/><path d="M10.4 10.4 14 14" class="icon-stroke"/></svg>
+      <span>搜索软件、备注、发布者…</span>
+    </div>
+    <div class="actions">
+      <button class="btn-refresh" type="button">
+        <svg class="icon" width="15" height="15" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.5-3.6" class="icon-stroke"/><path d="M12.2 1.9v3.1H9.1" class="icon-stroke"/></svg>
+        <span>刷新</span>
+      </button>
+      <button class="btn-new" type="button">
+        <svg class="icon" width="11" height="11" viewBox="0 0 12 12"><path d="M6 1.5v9M1.5 6h9" class="icon-stroke" stroke-width="1.8"/></svg>
+        <span>新建</span>
+      </button>
+      <button class="tb-more is-open" type="button">
+        <svg class="icon" width="14" height="14" viewBox="0 0 16 16"><circle cx="3.4" cy="8" r="1.35" fill="currentColor"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/><circle cx="12.6" cy="8" r="1.35" fill="currentColor"/></svg>
+        <span>更多</span>
+      </button>
+      <span class="window-sep"></span>
+      <button class="win-btn" type="button" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1.5 6.5h9" class="icon-stroke" stroke-width="1.4"/></svg></button>
+      <button class="win-btn" type="button" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" class="icon-stroke" stroke-width="1.4"/></svg></button>
+      <button class="win-btn close" type="button" aria-label="关闭"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.2 2.2l7.6 7.6M9.8 2.2 2.2 9.8" class="icon-stroke" stroke-width="1.5"/></svg></button>
+    </div>
+  </header>
+
+  <!-- 画布控制 -->
+  <div class="canvas-controls">
+    <div class="pill-group">
+      <span class="pill-seg active">合枝</span>
+      <span class="pill-seg">开枝</span>
+    </div>
+    <div class="layout-pick">
+      <span class="label">布局</span>
+      <span class="layout-pill">
+        <span class="dot"></span>
+        <span>向右 · 互斥</span>
+        <svg class="icon" width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.6l3 3 3-3" class="icon-stroke" stroke-width="1.4"/></svg>
+      </span>
+    </div>
+  </div>
+
+  <!-- 枝线：墨为骨，染各枝的颜料 -->
+  <svg class="branches" width="1240" height="760" viewBox="0 0 1240 760" aria-hidden="true">
+    <!-- 左翼 -->
+    <path d="M518 350 C456 350 460 193 392 193" stroke="#7C4321" stroke-width="1.9" opacity=".82"/>
+    <path d="M518 370 C456 370 460 292 392 292" stroke="#B23026" stroke-width="2.3"/>
+    <path d="M518 391 C456 391 460 391 392 391" stroke="#2F6251" stroke-width="1.9" opacity=".82"/>
+    <path d="M518 412 C456 412 460 490 392 490" stroke="#2E5878" stroke-width="1.9" opacity=".82"/>
+    <path d="M518 432 C456 432 460 589 392 589" stroke="#293454" stroke-width="1.9" opacity=".82"/>
+    <!-- 右翼 -->
+    <path d="M722 350 C784 350 780 205 848 205" stroke="#2A3455" stroke-width="1.9" opacity=".82"/>
+    <path d="M722 370 C784 370 780 304 848 304" stroke="#5A3353" stroke-width="1.9" opacity=".82"/>
+    <path d="M722 391 C784 391 780 403 848 403" stroke="#7C2A44" stroke-width="1.9" opacity=".82"/>
+    <path d="M722 412 C784 412 780 502 848 502" stroke="#7C4321" stroke-width="1.9" opacity=".82"/>
+    <path d="M722 432 C784 432 780 601 848 601" stroke="#87631D" stroke-width="1.9" opacity=".82"/>
+    <!-- 端点小圆 -->
+    <g>
+      <circle cx="392" cy="193" r="3.4" fill="#7C4321"/><circle cx="392" cy="292" r="4" fill="#B23026"/>
+      <circle cx="392" cy="391" r="3.4" fill="#2F6251"/><circle cx="392" cy="490" r="3.4" fill="#2E5878"/>
+      <circle cx="392" cy="589" r="3.4" fill="#293454"/>
+      <circle cx="848" cy="205" r="3.4" fill="#2A3455"/><circle cx="848" cy="304" r="3.4" fill="#5A3353"/>
+      <circle cx="848" cy="403" r="3.4" fill="#7C2A44"/><circle cx="848" cy="502" r="3.4" fill="#7C4321"/>
+      <circle cx="848" cy="601" r="3.4" fill="#87631D"/>
+    </g>
+  </svg>
+
+  <!-- 根节点：墨印 -->
+  <div class="root-seal">
+    <div class="root-kicker">WOODNOTE</div>
+    <div class="root-stamp">笺</div>
+    <div class="root-title">木笺</div>
+    <div class="root-meta">
+      <span class="bar"></span>
+      <span class="serif-label">全部软件</span>
+      <span>·</span>
+      <span>54 项</span>
+    </div>
+  </div>
+
+  <!-- 左翼：01–05 -->
+  <article class="cat-card left c01" style="top:152px">
+    <div class="cat-body">
+      <div class="cat-kicker">01 / OFFICE &amp; STUDY</div>
+      <div class="cat-title">办公与学习</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">7</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+    <span class="spine"></span>
+  </article>
+  <article class="cat-card left c02 selected" style="top:251px">
+    <span class="pick-stamp">选中</span>
+    <div class="cat-body">
+      <div class="cat-kicker">02 / DEV &amp; DATA</div>
+      <div class="cat-title">开发与数据</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">8</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+    <span class="spine"></span>
+  </article>
+  <article class="cat-card left c03" style="top:350px">
+    <div class="cat-body">
+      <div class="cat-kicker">03 / DESIGN &amp; CRAFT</div>
+      <div class="cat-title">设计与创作</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">6</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+    <span class="spine"></span>
+  </article>
+  <article class="cat-card left c04" style="top:449px">
+    <div class="cat-body">
+      <div class="cat-kicker">04 / NETWORK &amp; TALK</div>
+      <div class="cat-title">网络与通讯</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">6</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+    <span class="spine"></span>
+  </article>
+  <article class="cat-card left c05" style="top:548px">
+    <div class="cat-body">
+      <div class="cat-kicker">05 / SOUND &amp; SCREEN</div>
+      <div class="cat-title">影音与媒体</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">6</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+    <span class="spine"></span>
+  </article>
+
+  <!-- 右翼：06–10 -->
+  <article class="cat-card right c06" style="top:164px">
+    <span class="spine"></span>
+    <div class="cat-body">
+      <div class="cat-kicker">06 / GAMES &amp; STORES</div>
+      <div class="cat-title">游戏与平台</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">6</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+  </article>
+  <article class="cat-card right c07" style="top:263px">
+    <span class="spine"></span>
+    <div class="cat-body">
+      <div class="cat-kicker">07 / SYSTEM TOOLS</div>
+      <div class="cat-title">系统工具</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">6</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+  </article>
+  <article class="cat-card right c08" style="top:362px">
+    <span class="spine"></span>
+    <div class="cat-body">
+      <div class="cat-kicker">08 / SAFE &amp; SOUND</div>
+      <div class="cat-title">安全与维护</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">4</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+  </article>
+  <article class="cat-card right c09" style="top:461px">
+    <span class="spine"></span>
+    <div class="cat-body">
+      <div class="cat-kicker">09 / BUILT-IN</div>
+      <div class="cat-title">系统自带</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">5</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+  </article>
+  <article class="cat-card right c10" style="top:560px">
+    <span class="spine"></span>
+    <div class="cat-body">
+      <div class="cat-kicker">10 / UNFILED</div>
+      <div class="cat-title">待分类</div>
+    </div>
+    <div class="cat-side">
+      <span class="cat-count">0</span>
+      <svg class="icon cat-chevron" width="11" height="11" viewBox="0 0 12 12"><path d="M4 2.3 8 6l-4 3.7" class="icon-stroke" stroke-width="1.6"/></svg>
+    </div>
+  </article>
+
+  <!-- 自绘「更多」菜单与子菜单展开态 -->
+  <div class="menu menu-main" role="menu">
+    <div class="menu-item"><span class="check on"><svg width="9" height="9" viewBox="0 0 10 10"><path d="M1.6 5.2l2.4 2.4 4.5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="label">柔和动效</span></div>
+    <div class="menu-item"><span class="check"></span><span class="label">显示系统组件</span></div>
+    <div class="menu-item"><span class="check"></span><span class="label">显示隐藏项</span></div>
+    <div class="menu-sep"></div>
+    <div class="menu-item is-open has-sub">
+      <span class="check"></span><span class="label">画布背景</span>
+      <svg class="icon arrow" width="10" height="10" viewBox="0 0 10 10"><path d="M3.8 2.2 7.4 5 3.8 7.8" class="icon-stroke" stroke-width="1.4"/></svg>
+      <div class="menu-sub-wrap">
+        <div class="menu menu-sub" role="menu">
+          <div class="menu-item"><span class="check"></span><span class="label">选择本地图片…</span></div>
+          <div class="menu-item"><span class="check"></span><span class="label">使用当前 Windows 桌面壁纸</span></div>
+          <div class="menu-sep"></div>
+          <div class="menu-item disabled"><span class="check"></span><span class="label">清除画布背景</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="menu-item"><span class="check"></span><span class="label">分组方式</span><svg class="icon arrow" width="10" height="10" viewBox="0 0 10 10"><path d="M3.8 2.2 7.4 5 3.8 7.8" class="icon-stroke" stroke-width="1.4"/></svg></div>
+    <div class="menu-item"><span class="check"></span><span class="label">全盘深挖…</span></div>
+    <div class="menu-sep"></div>
+    <div class="menu-item disabled"><span class="check"></span><span class="label">重置当前布局…</span></div>
+    <div class="menu-sep"></div>
+    <div class="menu-item"><span class="check"></span><span class="label">设置…</span><span class="shortcut">Ctrl+,</span></div>
+    <div class="menu-item"><span class="check"></span><span class="label">打开数据目录</span></div>
+    <div class="menu-sep"></div>
+    <div class="menu-item"><span class="check"></span><span class="label">退出木笺</span></div>
+  </div>
+
+  <!-- 状态栏 -->
+  <footer class="statusbar">
+    <span class="left">本地示例清单 · 所有数据只保存在这台电脑</span>
+    <span class="right">54 项 · 生命模式 · 动效关</span>
+  </footer>
+</div>
+</body>
+</html>
