@@ -16,7 +16,11 @@ pub(super) struct ChildSlipSpec<'a> {
     pub has_notes: bool,
 }
 
-pub(super) fn draw_child_slip(g: &mut GdiPlus, s: &ChildSlipSpec<'_>) {
+pub(super) fn draw_child_slip(
+    g: &mut GdiPlus,
+    plates: Option<&mut super::plates::PlateCache>,
+    s: &ChildSlipSpec<'_>,
+) {
     if !s.x.is_finite()
         || !s.y.is_finite()
         || !s.w.is_finite()
@@ -55,9 +59,6 @@ pub(super) fn draw_child_slip(g: &mut GdiPlus, s: &ChildSlipSpec<'_>) {
     };
     let shadow_dx = shadow_dx.clamp(0.8, 3.2);
     let shadow_dy = shadow_dy.clamp(1.0, 4.2);
-    g.fill_round_rect(x + shadow_dx, y + shadow_dy, w, h, r, shadow_argb);
-
-    g.fill_round_rect(x, y, w, h, r, fill.argb(fill_alpha));
     let sheen_alpha = if s.dimmed {
         54
     } else if s.selected {
@@ -67,15 +68,61 @@ pub(super) fn draw_child_slip(g: &mut GdiPlus, s: &ChildSlipSpec<'_>) {
     } else {
         90
     };
-    g.fill_round_rect_vgradient(x, y, w, h, r, WARM.paper_hi.argb(sheen_alpha), fill.argb(0));
-
     let grain_inset = 2.0_f32.min(w * 0.2).min(h * 0.2).max(0.25);
-    g.draw_paper_grain(
-        x + grain_inset,
-        y + grain_inset,
-        (w - grain_inset * 2.0).max(1.0),
-        (h - grain_inset * 2.0).max(1.0),
-    );
+    if let Some(cache) = plates {
+        let scale = g.world_scale();
+        let pw = (w * scale).round().max(1.0) as i32;
+        let ph = (h * scale).round().max(1.0) as i32;
+        let px = (x * scale).round() as i32;
+        let py = (y * scale).round() as i32;
+        let margin = ((8.0 * dz) * scale).ceil() as i32 + 2;
+        let r_px = r * scale;
+        let sdx = shadow_dx * scale;
+        let sdy = shadow_dy * scale;
+        let inset_px = grain_inset * scale;
+        let fill_argb = fill.argb(fill_alpha);
+        let key = super::plates::PlateKey::new(
+            pw,
+            ph,
+            margin,
+            r_px,
+            shadow_argb,
+            sdx,
+            sdy,
+            fill_argb,
+            sheen_alpha,
+            inset_px,
+        );
+        cache.draw(g, key, px, py, move |g, px, py, pw, ph, _, _, _| {
+            g.fill_round_rect(px + sdx, py + sdy, pw, ph, r_px, shadow_argb);
+            g.fill_round_rect(px, py, pw, ph, r_px, fill_argb);
+            g.fill_round_rect_vgradient(
+                px,
+                py,
+                pw,
+                ph,
+                r_px,
+                WARM.paper_hi.argb(sheen_alpha),
+                fill.argb(0),
+            );
+            g.draw_paper_grain(
+                px + inset_px,
+                py + inset_px,
+                (pw - inset_px * 2.0).max(1.0),
+                (ph - inset_px * 2.0).max(1.0),
+            );
+        });
+    } else {
+        g.fill_round_rect(x + shadow_dx, y + shadow_dy, w, h, r, shadow_argb);
+        g.fill_round_rect(x, y, w, h, r, fill.argb(fill_alpha));
+        g.fill_round_rect_vgradient(x, y, w, h, r, WARM.paper_hi.argb(sheen_alpha), fill.argb(0));
+        g.draw_paper_grain(
+            x + grain_inset,
+            y + grain_inset,
+            (w - grain_inset * 2.0).max(1.0),
+            (h - grain_inset * 2.0).max(1.0),
+        );
+    }
 
     let spine_w = (4.0 * dz).clamp(2.0, 5.0);
     let spine_color = if s.selected { WARM.cinnabar } else { s.pigment };

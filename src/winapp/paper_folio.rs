@@ -47,7 +47,7 @@ fn secondary_text(item: &woodnote::model::AppItem) -> String {
     }
 }
 
-pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32) {
+pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32, use_plates: bool) {
     let camx = app.core.camera.x;
     let camy = app.core.camera.y;
     let z = app.core.camera.zoom.clamp(0.5, 1.4);
@@ -279,8 +279,38 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32) {
         let pigment = WARM.branch(idx);
         let deep = WARM.branch_deep(idx);
         let r = 5.0 * z;
-        hard_shadow(g, x, y, w, h, r, 2.5 * z, 3.0 * z, WARM.seal.argb(41));
-        paper_fill(g, x, y, w, h, r, 128);
+        if use_plates {
+            let scale = g.world_scale();
+            let pw = (w * scale).round().max(1.0) as i32;
+            let ph = (h * scale).round().max(1.0) as i32;
+            let px = (x * scale).round() as i32;
+            let py = (y * scale).round() as i32;
+            let margin = ((8.0 * z) * scale).ceil() as i32 + 2;
+            let r_px = r * scale;
+            let sdx = 2.5 * z * scale;
+            let sdy = 3.0 * z * scale;
+            let shadow = WARM.seal.argb(41);
+            let key = super::plates::PlateKey::new(
+                pw,
+                ph,
+                margin,
+                r_px,
+                shadow,
+                sdx,
+                sdy,
+                WARM.paper.opaque(),
+                128,
+                4.0,
+            );
+            app.plate_cache
+                .draw(g, key, px, py, move |g, px, py, pw, ph, _, _, _| {
+                    g.fill_round_rect(px + sdx, py + sdy, pw, ph, r_px, shadow);
+                    paper_fill(g, px, py, pw, ph, r_px, 128);
+                });
+        } else {
+            hard_shadow(g, x, y, w, h, r, 2.5 * z, 3.0 * z, WARM.seal.argb(41));
+            paper_fill(g, x, y, w, h, r, 128);
+        }
         g.set_round_clip(x, y, w, h, r);
         g.fill_rect(x + w - 7.0 * z, y, 7.5 * z, h, pigment.opaque());
         g.restore_clip();
@@ -388,18 +418,48 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32) {
     let pigment = WARM.branch(idx);
     let deep = WARM.branch_deep(idx);
     let fr = 6.0 * z;
-    hard_shadow(
-        g,
-        fx,
-        fy,
-        fw,
-        fh,
-        fr,
-        5.0 * z,
-        6.0 * z,
-        WARM.cinnabar.argb(64),
-    );
-    paper_fill(g, fx, fy, fw, fh, fr, 140);
+    if use_plates {
+        let scale = g.world_scale();
+        let pw = (fw * scale).round().max(1.0) as i32;
+        let ph = (fh * scale).round().max(1.0) as i32;
+        let px = (fx * scale).round() as i32;
+        let py = (fy * scale).round() as i32;
+        let margin = ((14.0 * z) * scale).ceil() as i32 + 2;
+        let r_px = fr * scale;
+        let sdx = 5.0 * z * scale;
+        let sdy = 6.0 * z * scale;
+        let shadow = WARM.cinnabar.argb(64);
+        let key = super::plates::PlateKey::new(
+            pw,
+            ph,
+            margin,
+            r_px,
+            shadow,
+            sdx,
+            sdy,
+            WARM.paper.opaque(),
+            140,
+            4.0,
+        );
+        app.plate_cache
+            .draw(g, key, px, py, move |g, px, py, pw, ph, _, _, _| {
+                g.fill_round_rect(px + sdx, py + sdy, pw, ph, r_px, shadow);
+                paper_fill(g, px, py, pw, ph, r_px, 140);
+            });
+    } else {
+        hard_shadow(
+            g,
+            fx,
+            fy,
+            fw,
+            fh,
+            fr,
+            5.0 * z,
+            6.0 * z,
+            WARM.cinnabar.argb(64),
+        );
+        paper_fill(g, fx, fy, fw, fh, fr, 140);
+    }
     g.set_round_clip(fx, fy, fw, fh, fr);
     g.fill_rect(fx, fy, 9.0 * z, fh, pigment.opaque());
     g.restore_clip();
@@ -637,6 +697,11 @@ pub(super) fn draw(app: &mut WinApp, _w: f32, _h: f32) {
         if let Some(item) = n.item_index.and_then(|i| app.core.catalog.items.get(i)) {
             super::paper_fan::draw_child_slip(
                 g,
+                if use_plates {
+                    Some(&mut app.plate_cache)
+                } else {
+                    None
+                },
                 &super::paper_fan::ChildSlipSpec {
                     x,
                     y,

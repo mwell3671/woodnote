@@ -262,25 +262,10 @@ impl WinApp {
             scale_bits: self.ui_scale.to_bits(),
             background: self.core.settings.canvas_background.clone(),
             background_gen: self.background_generation,
-            all_open: self.core.canvas_all_expanded(),
             preset: self.core.settings.canvas_preset,
-            layout_menu_open: self.layout_menu_open,
             more_open: self.menu.as_ref().is_some_and(|m| m.from_more),
             grouping: self.core.settings.grouping,
             scanning: self.scanning || self.deep_rx.is_some(),
-            deep_active: self.deep_progress.is_some(),
-            deep_candidates: self
-                .deep_progress
-                .as_ref()
-                .map(|p| p.candidates)
-                .unwrap_or(0),
-            deep_dir: self
-                .deep_progress
-                .as_ref()
-                .map(|p| p.current_dir.clone())
-                .unwrap_or_default(),
-            status: self.status.clone(),
-            status_error: self.status_error,
             query_empty,
             search_focused,
             animation: self.core.settings.animation,
@@ -378,8 +363,6 @@ impl WinApp {
         let hovered = self.hover_action.take();
         self.draw_backdrop_v2(w, h);
         self.draw_toolbar_v2(w, h);
-        self.draw_canvas_controls_v2(w);
-        self.draw_status_v2(w, h);
         self.hover_action = hovered;
         self.gdip.end();
         self.gdip.begin(back_dc);
@@ -392,6 +375,7 @@ impl WinApp {
         // All drawing below is authored in logical pixels; GDI+ maps it to the physical
         // back-buffer. On maximize/fullscreen the entire interface grows together.
         self.gdip.set_world_scale(self.ui_scale);
+        self.plate_cache.begin_frame();
         let live_canvas = self.core.settings.view == ViewMode::Canvas
             && self.core.settings.canvas_mode == CanvasMode::Life
             && self.back.is_some();
@@ -410,8 +394,12 @@ impl WinApp {
                 }
             }
             let sceneable = self.scene_can_be_cached();
+            if !sceneable {
+                self.settle_full_redraw_pending = true;
+            }
             let fingerprint = self.scene_fingerprint();
             let scene_ok = sceneable
+                && !self.settle_full_redraw_pending
                 && self
                     .scene_cache_key
                     .as_ref()
@@ -454,9 +442,10 @@ impl WinApp {
                     w,
                     (h - STATUS_H - super::CANVAS_CLIP_TOP).max(1.0),
                 );
-                self.draw_canvas_v2(w, h);
+                self.draw_canvas_v2(w, h, !sceneable);
                 self.gdip.reset_clip();
                 if sceneable {
+                    self.settle_full_redraw_pending = false;
                     self.capture_scene_cache(key, fingerprint);
                 }
                 self.toolbar_hits.retain(|h| {
@@ -504,7 +493,7 @@ impl WinApp {
                     w,
                     (h - STATUS_H - super::CANVAS_CLIP_TOP).max(1.0),
                 );
-                self.draw_canvas_v2(w, h);
+                self.draw_canvas_v2(w, h, false);
                 self.gdip.reset_clip();
             }
         }

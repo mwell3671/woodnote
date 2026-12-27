@@ -70,6 +70,24 @@ struct GrainTile {
 
 const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
 
+pub struct PlateSprite {
+    pub w: i32,
+    pub h: i32,
+    bitmap: *mut GpBitmap,
+    _pixels: Vec<u8>,
+}
+
+impl Drop for PlateSprite {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.bitmap.is_null() {
+                let _ = GdipDisposeImage(self.bitmap as *mut GpImage);
+                self.bitmap = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 pub struct BackBuffer {
     pub dc: HDC,
     pub bmp: HBITMAP,
@@ -407,6 +425,90 @@ impl GdiPlus {
         }
     }
 
+    /// Render a text-free decoration plate into a transparent physical-pixel bitmap.
+    /// `origin_x`/`origin_y` are the physical coordinates where sprite pixel (0, 0) belongs;
+    /// the closure draws in those global physical coordinates so gradients and grain keep
+    /// the same phase as an uncached draw.
+    pub fn render_plate(
+        &mut self,
+        w: i32,
+        h: i32,
+        origin_x: f32,
+        origin_y: f32,
+        draw: impl FnOnce(&mut Self),
+    ) -> Option<PlateSprite> {
+        let w = w.max(1);
+        let h = h.max(1);
+        unsafe {
+            let pixels = vec![0u8; (w * h * 4) as usize];
+            let mut bitmap: *mut GpBitmap = std::ptr::null_mut();
+            if GdipCreateBitmapFromScan0(
+                w,
+                h,
+                w * 4,
+                PIXEL_FORMAT_32BPP_ARGB,
+                Some(pixels.as_ptr()),
+                &mut bitmap,
+            )
+            .0 != 0
+                || bitmap.is_null()
+            {
+                return None;
+            }
+            let mut sprite_g: *mut GpGraphics = std::ptr::null_mut();
+            if GdipGetImageGraphicsContext(bitmap as *mut GpImage, &mut sprite_g).0 != 0
+                || sprite_g.is_null()
+            {
+                let _ = GdipDisposeImage(bitmap as *mut GpImage);
+                return None;
+            }
+            let _ = GdipGraphicsClear(sprite_g, 0x0000_0000);
+            let _ = GdipSetSmoothingMode(sprite_g, SmoothingModeAntiAlias);
+            let _ = GdipSetPixelOffsetMode(sprite_g, PixelOffsetModeHighQuality);
+            let _ = GdipResetWorldTransform(sprite_g);
+            let _ = GdipTranslateWorldTransform(sprite_g, -origin_x, -origin_y, MatrixOrderPrepend);
+
+            let prev_graphics = self.graphics;
+            let prev_scale = self.scale;
+            let prev_clip = self.base_clip;
+            self.graphics = sprite_g;
+            self.scale = 1.0;
+            self.base_clip = None;
+            draw(self);
+            let _ = GdipFlush(sprite_g, FlushIntentionFlush);
+
+            let _ = GdipDeleteGraphics(sprite_g);
+            self.graphics = prev_graphics;
+            self.scale = prev_scale;
+            self.base_clip = prev_clip;
+            self.set_world_scale(prev_scale);
+            self.restore_clip();
+
+            Some(PlateSprite {
+                w,
+                h,
+                bitmap,
+                _pixels: pixels,
+            })
+        }
+    }
+
+    /// Blit a decoration plate at its native pixel size on integer physical coordinates.
+    pub fn draw_plate(&mut self, plate: &PlateSprite, dst_x: i32, dst_y: i32) {
+        if self.graphics.is_null() {
+            return;
+        }
+        let entered = self.enter_device_space();
+        unsafe {
+            let _ = GdipSetPixelOffsetMode(self.graphics, PixelOffsetModeHalf);
+            let _ = GdipSetInterpolationMode(self.graphics, InterpolationModeNearestNeighbor);
+            let _ = GdipDrawImageI(self.graphics, plate.bitmap as *mut GpImage, dst_x, dst_y);
+            let _ = GdipSetInterpolationMode(self.graphics, InterpolationModeInvalid);
+            let _ = GdipSetPixelOffsetMode(self.graphics, PixelOffsetModeHighQuality);
+        }
+        self.leave_device_space(entered);
+    }
+
     /// Tile paper surfaces with the fine tooth of the mock's grain.svg.
     pub fn draw_paper_grain(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let Some(grain) = self.paper_grain.as_ref() else {
@@ -490,6 +592,10 @@ impl GdiPlus {
 
     /// Render into a logical layout coordinate system stretched uniformly to physical pixels.
     /// Reset first because the same GDI+ graphics can survive back-buffer replacements.
+    pub fn world_scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn set_world_scale(&mut self, scale: f32) {
         self.scale = scale;
         if self.graphics.is_null() {

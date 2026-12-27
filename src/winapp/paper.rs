@@ -55,6 +55,18 @@ pub(super) fn category_kicker(idx: usize) -> &'static str {
     }
 }
 
+pub(super) fn rect_visible_in_viewport(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    viewport_w: f32,
+    view_top: f32,
+    view_bottom: f32,
+) -> bool {
+    x + w >= 0.0 && x <= viewport_w && y + h >= view_top && y <= view_bottom
+}
+
 pub(super) fn hard_shadow(
     g: &mut GdiPlus,
     x: f32,
@@ -1331,13 +1343,13 @@ impl WinApp {
     }
 
     // ---------------------------------------------------------------- living overview & fan
-    pub(super) fn draw_canvas_v2(&mut self, w: f32, h: f32) {
+    pub(super) fn draw_canvas_v2(&mut self, w: f32, h: f32, use_plates: bool) {
         if woodnote::ui::presentation::dense_active(&self.core.layout) {
-            self.draw_dense_canvas_v2(w, h);
+            self.draw_dense_canvas_v2(w, h, use_plates);
             return;
         }
         if woodnote::ui::presentation::folio_active(&self.core.layout) {
-            super::paper_folio::draw(self, w, h);
+            super::paper_folio::draw(self, w, h, use_plates);
             return;
         }
         let editing_folder = match &self.editor {
@@ -1928,25 +1940,75 @@ impl WinApp {
                         } else {
                             (3.0 * z, 4.0 * z, SEAL.argb(43))
                         };
-                        hard_shadow(g, sx, sy, sw, sh, r, sdx, sdy, scol);
                         let base = if hovered { WARM.paper_hi } else { PAPER };
-                        g.fill_round_rect(sx, sy, sw, sh, r, base.opaque());
-                        g.fill_round_rect_vgradient(
-                            sx,
-                            sy,
-                            sw,
-                            sh,
-                            r,
-                            WARM.paper_hi.argb(132),
-                            PAPER.argb(0),
-                        );
                         let grain_inset = (r * 0.8).max(2.0);
-                        g.draw_paper_grain(
-                            sx + grain_inset,
-                            sy + grain_inset,
-                            sw - grain_inset * 2.0,
-                            sh - grain_inset * 2.0,
-                        );
+                        if use_plates {
+                            let scale = g.world_scale();
+                            let pw = (sw * scale).round().max(1.0) as i32;
+                            let ph = (sh * scale).round().max(1.0) as i32;
+                            let px = (sx * scale).round() as i32;
+                            let py = (sy * scale).round() as i32;
+                            let margin = ((10.0 * z) * scale).ceil() as i32 + 2;
+                            let r_px = r * scale;
+                            let sdx_px = sdx * scale;
+                            let sdy_px = sdy * scale;
+                            let inset_px = grain_inset * scale;
+                            let key = super::plates::PlateKey::new(
+                                pw,
+                                ph,
+                                margin,
+                                r_px,
+                                scol,
+                                sdx_px,
+                                sdy_px,
+                                base.opaque(),
+                                132,
+                                inset_px,
+                            );
+                            self.plate_cache.draw(
+                                g,
+                                key,
+                                px,
+                                py,
+                                move |g, px, py, pw, ph, _, _, inset_px| {
+                                    g.fill_round_rect(px + sdx_px, py + sdy_px, pw, ph, r_px, scol);
+                                    g.fill_round_rect(px, py, pw, ph, r_px, base.opaque());
+                                    g.fill_round_rect_vgradient(
+                                        px,
+                                        py,
+                                        pw,
+                                        ph,
+                                        r_px,
+                                        WARM.paper_hi.argb(132),
+                                        PAPER.argb(0),
+                                    );
+                                    g.draw_paper_grain(
+                                        px + inset_px,
+                                        py + inset_px,
+                                        (pw - inset_px * 2.0).max(1.0),
+                                        (ph - inset_px * 2.0).max(1.0),
+                                    );
+                                },
+                            );
+                        } else {
+                            hard_shadow(g, sx, sy, sw, sh, r, sdx, sdy, scol);
+                            g.fill_round_rect(sx, sy, sw, sh, r, base.opaque());
+                            g.fill_round_rect_vgradient(
+                                sx,
+                                sy,
+                                sw,
+                                sh,
+                                r,
+                                WARM.paper_hi.argb(132),
+                                PAPER.argb(0),
+                            );
+                            g.draw_paper_grain(
+                                sx + grain_inset,
+                                sy + grain_inset,
+                                sw - grain_inset * 2.0,
+                                sh - grain_inset * 2.0,
+                            );
+                        }
                         let spine_w = (8.0 * z).max(4.0);
                         g.set_round_clip(sx, sy, sw, sh, r);
                         if is_left {
@@ -2237,6 +2299,11 @@ impl WinApp {
                         let _ = (r, lifted, alpha);
                         super::paper_fan::draw_child_slip(
                             g,
+                            if use_plates {
+                                Some(&mut self.plate_cache)
+                            } else {
+                                None
+                            },
                             &super::paper_fan::ChildSlipSpec {
                                 x: sx,
                                 y: sy,
@@ -2410,18 +2477,16 @@ impl WinApp {
         }
     }
 
-    fn draw_dense_canvas_v2(&mut self, w: f32, h: f32) {
+    fn draw_dense_canvas_v2(&mut self, w: f32, h: f32, _use_plates: bool) {
         use woodnote::ui::presentation as pres;
         let camx = self.core.camera.x;
         let camy = self.core.camera.y;
         let z = self.core.camera.zoom.clamp(0.5, 1.4);
         let view_top = super::CANVAS_CLIP_TOP;
         let view_bottom = h - chrome::STATUS_H;
-        let _ = (w, view_top, view_bottom);
         let selected = self.selected.clone();
         let hover = self.hover_key.clone();
         let layout = &self.core.layout;
-        let g = &mut self.gdip;
         let root = &layout.nodes[0];
         let columns: Vec<usize> = layout
             .nodes
@@ -2430,6 +2495,21 @@ impl WinApp {
             .filter(|(_, n)| n.kind == LayoutKind::Folder && n.depth == 1)
             .map(|(i, _)| i)
             .collect();
+        let mut col_app_counts = vec![0usize; columns.len()];
+        let mut app_owner = vec![usize::MAX; layout.nodes.len()];
+        for (ni, n) in layout.nodes.iter().enumerate() {
+            if n.kind != LayoutKind::App {
+                continue;
+            }
+            if let Some(cpos) = columns
+                .iter()
+                .position(|&ci| (n.x - (layout.nodes[ci].x + pres::DENSE_SLIP_DX)).abs() < 0.01)
+            {
+                app_owner[ni] = cpos;
+                col_app_counts[cpos] += 1;
+            }
+        }
+        let g = &mut self.gdip;
         self.node_screen.clear();
         self.folder_labels.clear();
 
@@ -2456,23 +2536,47 @@ impl WinApp {
             };
             let width = if sel { 2.4 * z } else { 1.8 * z };
             let alpha = if sel { 255 } else { 209 };
-            if (cx - pres::STAGE_W * 0.5).abs() < 0.01 {
-                let a = scr((cx, 180.0));
-                let b = scr((cx, col.y));
-                g.draw_line(a.0, a.1, b.0, b.1, color.argb(alpha), width);
+            let is_mid = (cx - pres::STAGE_W * 0.5).abs() < 0.01;
+            let start_x = if cx < pres::STAGE_W * 0.5 {
+                548.0
             } else {
-                let start_x = if cx < pres::STAGE_W * 0.5 {
-                    548.0
-                } else {
-                    692.0
-                };
-                let p0 = scr((start_x, 170.0));
-                let c1 = scr((start_x + (cx - start_x) * 0.30, 150.0));
-                let c2 = scr((start_x + (cx - start_x) * 0.72, 150.0));
-                let p3 = scr((cx, col.y));
-                g.draw_bezier(p0, c1, c2, p3, color.argb(alpha), width);
+                692.0
+            };
+            let pts = if is_mid {
+                [
+                    scr((cx, 180.0)),
+                    scr((cx, 180.0)),
+                    scr((cx, col.y)),
+                    scr((cx, col.y)),
+                ]
+            } else {
+                [
+                    scr((start_x, 170.0)),
+                    scr((start_x + (cx - start_x) * 0.30, 150.0)),
+                    scr((start_x + (cx - start_x) * 0.72, 150.0)),
+                    scr((cx, col.y)),
+                ]
+            };
+            let minx = pts.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+            let maxx = pts.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max);
+            let miny = pts.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+            let maxy = pts.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+            if maxx < -8.0 || minx > w + 8.0 || maxy < view_top || miny > view_bottom {
+                continue;
             }
-            let dot = scr((cx, col.y));
+            if is_mid {
+                g.draw_line(
+                    pts[0].0,
+                    pts[0].1,
+                    pts[3].0,
+                    pts[3].1,
+                    color.argb(alpha),
+                    width,
+                );
+            } else {
+                g.draw_bezier(pts[0], pts[1], pts[2], pts[3], color.argb(alpha), width);
+            }
+            let dot = pts[3];
             let r = 3.4 * z;
             g.fill_ellipse(
                 dot.0 - r,
@@ -2489,157 +2593,161 @@ impl WinApp {
         let sy = ry * z + camy;
         let sw = pres::DENSE_ROOT_RECT.2 * z;
         let sh = pres::DENSE_ROOT_RECT.3 * z;
-        self.node_screen
-            .insert(root.key.clone(), (sx - 2.0, sy - 2.0, sw + 4.0, sh + 4.0));
-        let r = 7.0 * z;
-        hard_shadow(g, sx, sy, sw, sh, r, 4.0 * z, 5.0 * z, SEAL.argb(77));
-        g.fill_round_rect_vgradient(
-            sx,
-            sy,
-            sw,
-            sh,
-            r,
-            Rgb::new(58, 48, 41).opaque(),
-            Rgb::new(26, 22, 18).opaque(),
-        );
-        g.stroke_round_rect(
-            sx + 0.75 * z,
-            sy + 0.75 * z,
-            sw - 1.5 * z,
-            sh - 1.5 * z,
-            r - 0.75 * z,
-            Rgb::new(15, 13, 11).opaque(),
-            1.5 * z,
-        );
-        g.stroke_round_rect(
-            sx + 4.0 * z,
-            sy + 4.0 * z,
-            sw - 8.0 * z,
-            sh - 8.0 * z,
-            3.0 * z,
-            PAPER.argb(36),
-            1.0 * z,
-        );
-        g.draw_display_text(
-            sx + 15.0 * z,
-            sy + 9.0 * z,
-            118.0 * z,
-            16.0 * z,
-            "WOODNOTE",
-            7.5 * z,
-            PAPER,
-            148,
-            0,
-        );
-        g.draw_display_text(
-            sx + 15.0 * z,
-            sy + 23.0 * z,
-            sw - 25.0 * z,
-            48.0 * z,
-            Display::Root.text(),
-            33.0 * z,
-            PAPER,
-            255,
-            0,
-        );
-        let stamp = 22.0 * z;
-        let stx = sx + sw - 11.0 * z - stamp;
-        let sty = sy + 11.0 * z;
-        g.fill_round_rect(
-            stx + 1.0 * z,
-            sty + 1.0 * z,
-            stamp,
-            stamp,
-            2.0 * z,
-            Rgb::new(0, 0, 0).argb(77),
-        );
-        g.fill_round_rect(stx, sty, stamp, stamp, 2.0 * z, CINNABAR.opaque());
-        g.stroke_round_rect(
-            stx + 0.6 * z,
-            sty + 0.6 * z,
-            stamp - 1.2 * z,
-            stamp - 1.2 * z,
-            1.6 * z,
-            PAPER.argb(56),
-            0.8 * z,
-        );
-        g.draw_display_text(
-            stx,
-            sty - 0.4 * z,
-            stamp,
-            stamp,
-            Display::Seal.text(),
-            12.0 * z,
-            PAPER,
-            255,
-            1,
-        );
-        let meta_y = sy + 60.0 * z;
-        let bar_x = sx + 16.0 * z;
-        let bar_y = sy + 68.0 * z;
-        g.fill_round_rect(
-            bar_x,
-            bar_y,
-            16.0 * z,
-            2.0 * z,
-            1.0 * z,
-            WARM.cinnabar_hi.opaque(),
-        );
-        let label_x = bar_x + 22.0 * z;
-        g.draw_display_text(
-            label_x,
-            meta_y,
-            84.0 * z,
-            19.0 * z,
-            Display::RootLabel.text(),
-            11.5 * z,
-            PAPER,
-            240,
-            0,
-        );
-        let lw = g.measure_display_text(Display::RootLabel.text(), 11.5 * z);
-        let dot_x = label_x + lw + 5.0 * z;
-        let dot_w = g.measure_text("·", 10.0 * z, false);
-        g.draw_text_aligned(
-            dot_x,
-            meta_y,
-            dot_w + 2.0 * z,
-            19.0 * z,
-            "·",
-            10.0 * z,
-            PAPER,
-            194,
-            false,
-            0,
-        );
-        let count_text = format!("{} 项", self.core.view.total);
-        g.draw_text_aligned(
-            dot_x + dot_w + 5.0 * z,
-            meta_y,
-            (sx + sw - 12.0 * z - (dot_x + dot_w + 5.0 * z)).max(8.0),
-            19.0 * z,
-            &count_text,
-            10.0 * z,
-            PAPER,
-            194,
-            false,
-            0,
-        );
+        if rect_visible_in_viewport(
+            sx - 8.0,
+            sy - 8.0,
+            sw + 16.0,
+            sh + 16.0,
+            w,
+            view_top,
+            view_bottom,
+        ) {
+            self.node_screen
+                .insert(root.key.clone(), (sx - 2.0, sy - 2.0, sw + 4.0, sh + 4.0));
+            let r = 7.0 * z;
+            hard_shadow(g, sx, sy, sw, sh, r, 4.0 * z, 5.0 * z, SEAL.argb(77));
+            g.fill_round_rect_vgradient(
+                sx,
+                sy,
+                sw,
+                sh,
+                r,
+                Rgb::new(58, 48, 41).opaque(),
+                Rgb::new(26, 22, 18).opaque(),
+            );
+            g.stroke_round_rect(
+                sx + 0.75 * z,
+                sy + 0.75 * z,
+                sw - 1.5 * z,
+                sh - 1.5 * z,
+                r - 0.75 * z,
+                Rgb::new(15, 13, 11).opaque(),
+                1.5 * z,
+            );
+            g.stroke_round_rect(
+                sx + 4.0 * z,
+                sy + 4.0 * z,
+                sw - 8.0 * z,
+                sh - 8.0 * z,
+                3.0 * z,
+                PAPER.argb(36),
+                1.0 * z,
+            );
+            g.draw_display_text(
+                sx + 15.0 * z,
+                sy + 9.0 * z,
+                118.0 * z,
+                16.0 * z,
+                "WOODNOTE",
+                7.5 * z,
+                PAPER,
+                148,
+                0,
+            );
+            g.draw_display_text(
+                sx + 15.0 * z,
+                sy + 23.0 * z,
+                sw - 25.0 * z,
+                48.0 * z,
+                Display::Root.text(),
+                33.0 * z,
+                PAPER,
+                255,
+                0,
+            );
+            let stamp = 22.0 * z;
+            let stx = sx + sw - 11.0 * z - stamp;
+            let sty = sy + 11.0 * z;
+            g.fill_round_rect(
+                stx + 1.0 * z,
+                sty + 1.0 * z,
+                stamp,
+                stamp,
+                2.0 * z,
+                Rgb::new(0, 0, 0).argb(77),
+            );
+            g.fill_round_rect(stx, sty, stamp, stamp, 2.0 * z, CINNABAR.opaque());
+            g.stroke_round_rect(
+                stx + 0.6 * z,
+                sty + 0.6 * z,
+                stamp - 1.2 * z,
+                stamp - 1.2 * z,
+                1.6 * z,
+                PAPER.argb(56),
+                0.8 * z,
+            );
+            g.draw_display_text(
+                stx,
+                sty - 0.4 * z,
+                stamp,
+                stamp,
+                Display::Seal.text(),
+                12.0 * z,
+                PAPER,
+                255,
+                1,
+            );
+            let meta_y = sy + 60.0 * z;
+            let bar_x = sx + 16.0 * z;
+            let bar_y = sy + 68.0 * z;
+            g.fill_round_rect(
+                bar_x,
+                bar_y,
+                16.0 * z,
+                2.0 * z,
+                1.0 * z,
+                WARM.cinnabar_hi.opaque(),
+            );
+            let label_x = bar_x + 22.0 * z;
+            g.draw_display_text(
+                label_x,
+                meta_y,
+                84.0 * z,
+                19.0 * z,
+                Display::RootLabel.text(),
+                11.5 * z,
+                PAPER,
+                240,
+                0,
+            );
+            let lw = g.measure_display_text(Display::RootLabel.text(), 11.5 * z);
+            let dot_x = label_x + lw + 5.0 * z;
+            let dot_w = g.measure_text("·", 10.0 * z, false);
+            g.draw_text_aligned(
+                dot_x,
+                meta_y,
+                dot_w + 2.0 * z,
+                19.0 * z,
+                "·",
+                10.0 * z,
+                PAPER,
+                194,
+                false,
+                0,
+            );
+            let count_text = format!("{} 项", self.core.view.total);
+            g.draw_text_aligned(
+                dot_x + dot_w + 5.0 * z,
+                meta_y,
+                (sx + sw - 12.0 * z - (dot_x + dot_w + 5.0 * z)).max(8.0),
+                19.0 * z,
+                &count_text,
+                10.0 * z,
+                PAPER,
+                194,
+                false,
+                0,
+            );
+        }
 
         // Columns and headers. Each paper column hosts the real app nodes beneath its header.
-        for &ci in &columns {
+        for (cpos, &ci) in columns.iter().enumerate() {
             let col = &layout.nodes[ci];
             let (wx, wy) = cur(&col.key).unwrap_or((col.x, col.y));
             let cx = wx * z + camx;
             let cy = wy * z + camy;
             let cw = pres::DENSE_COL_W * z;
-            let apps = layout
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.kind == LayoutKind::App && n.x >= col.x && n.x < col.x + pres::DENSE_COL_W
-                })
-                .count();
+            let apps = col_app_counts[cpos];
             let gaps = apps.saturating_sub(1) as f32;
             let ch = (pres::DENSE_HEAD_H
                 + 3.0
@@ -2648,6 +2756,9 @@ impl WinApp {
                 + 3.0
                 + 1.3)
                 * z;
+            if !rect_visible_in_viewport(cx - 4.0, cy, cw + 8.0, ch, w, view_top, view_bottom) {
+                continue;
+            }
             let is_selected = selected.as_deref() == Some(col.key.as_str());
             let is_hover = hover.as_deref() == Some(col.key.as_str());
             let pigment = WARM.branch(col.color_idx);
@@ -2750,7 +2861,7 @@ impl WinApp {
         // Tiny semantic slips: real App nodes, same names/notes status, read-only miniature type.
         let slip_text = Rgb::new(42, 35, 29);
         let mut slips = 0u64;
-        for n in &layout.nodes {
+        for (ni, n) in layout.nodes.iter().enumerate() {
             if n.kind != LayoutKind::App {
                 continue;
             }
@@ -2761,16 +2872,14 @@ impl WinApp {
             let ay = wy * z + camy;
             let aw = n.w * z;
             let ah = n.h * z;
-            if ax + aw < 0.0 || ax > w || ay + ah < 0.0 || ay > h {
+            if !rect_visible_in_viewport(ax, ay, aw, ah, w, view_top, view_bottom) {
                 continue;
             }
-            let Some(col) = columns
-                .iter()
-                .map(|&i| &layout.nodes[i])
-                .find(|c| (n.x - (c.x + pres::DENSE_SLIP_DX)).abs() < 0.01)
-            else {
+            let cpos = app_owner[ni];
+            if cpos == usize::MAX {
                 continue;
-            };
+            }
+            let col = &layout.nodes[columns[cpos]];
             let col_selected = selected.as_deref() == Some(col.key.as_str());
             let app_selected = selected.as_deref() == Some(n.key.as_str());
             let spinner = col_selected || app_selected;

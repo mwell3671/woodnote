@@ -6,6 +6,7 @@ mod menu;
 mod paper;
 mod paper_fan;
 mod paper_folio;
+mod plates;
 pub use menu::PopupMenu;
 mod render;
 
@@ -187,17 +188,10 @@ pub struct FrameCacheKey {
     pub scale_bits: u32,
     pub background: String,
     pub background_gen: u64,
-    pub all_open: bool,
     pub preset: CanvasPreset,
-    pub layout_menu_open: bool,
     pub more_open: bool,
     pub grouping: GroupingMode,
     pub scanning: bool,
-    pub deep_active: bool,
-    pub deep_candidates: usize,
-    pub deep_dir: String,
-    pub status: String,
-    pub status_error: bool,
     pub query_empty: bool,
     pub search_focused: bool,
     pub animation: bool,
@@ -252,6 +246,8 @@ pub struct WinApp {
     pub frame_cache: Option<BackBuffer>,
     pub scene_cache: Option<BackBuffer>,
     pub scene_cache_key: Option<(FrameCacheKey, u64)>,
+    pub settle_full_redraw_pending: bool,
+    pub plate_cache: plates::PlateCache,
     pub frame_cache_key: Option<FrameCacheKey>,
     pub wallpaper_source: Option<WallpaperSource>,
     pub background_generation: u64,
@@ -468,6 +464,8 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         frame_cache_key: None,
         scene_cache: None,
         scene_cache_key: None,
+        settle_full_redraw_pending: true,
+        plate_cache: plates::PlateCache::new(),
         wallpaper_source: initial_wallpaper,
         background_generation: 0,
         search_hwnd: HWND::default(),
