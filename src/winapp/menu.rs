@@ -1,5 +1,5 @@
 //! 自绘弹出菜单：数据、排版和落点。顶栏的「更多」和各处右键菜单共用这一套。
-use woodnote::settings::GroupingMode;
+use woodnote::settings::{CanvasDirection, GroupingMode};
 
 use super::chrome::Rect;
 
@@ -12,6 +12,7 @@ pub enum MenuCommand {
     ToggleWallpaper,
     ClearBackground,
     SetGrouping(GroupingMode),
+    SetCanvasDirection(CanvasDirection),
     DeepScan,
     ResetLayout,
     Settings,
@@ -141,6 +142,7 @@ pub struct PopupMenu {
     pub sub_hover: Option<usize>,
     pub main: Option<MenuGeometry>,
     pub submenu: Option<MenuGeometry>,
+    pub from_more: bool,
 }
 
 impl PopupMenu {
@@ -153,6 +155,7 @@ impl PopupMenu {
             sub_hover: None,
             main: None,
             submenu: None,
+            from_more: false,
         }
     }
 }

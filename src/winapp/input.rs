@@ -1214,15 +1214,17 @@ impl WinApp {
             return;
         }
         if let Some(offset) = self.dragging_scroll {
-            if let Some((_, track_y, _, track_h)) = self.outline_thumb {
-                let inner_h = (self.outline_content.3 - 22.0).max(1.0);
-                let total = self.outline_scroll_max + inner_h - 6.0;
-                let frac = (inner_h / (total + 12.0)).clamp(0.08, 1.0);
-                let thumb_h = (track_h * frac).max(34.0);
+            if let (Some((_, track_y, _, track_h)), Some((_, _, _, thumb_h))) =
+                (self.outline_track, self.outline_thumb)
+            {
                 let travel = (track_h - thumb_h).max(1.0);
                 let top = (my - offset).clamp(track_y, track_y + travel);
-                self.scroll = ((top - track_y) / travel * self.outline_scroll_max)
-                    .clamp(0.0, self.outline_scroll_max);
+                self.scroll = if travel > 1.0 {
+                    ((top - track_y) / travel * self.outline_scroll_max)
+                        .clamp(0.0, self.outline_scroll_max)
+                } else {
+                    0.0
+                };
                 self.invalidate();
                 return;
             }
@@ -1674,31 +1676,27 @@ impl WinApp {
         }
         match self.core.settings.view {
             ViewMode::Outline => {
-                if let Some((_, ty, _, th)) = self.outline_thumb {
-                    if mx >= self.outline_content.0 + self.outline_content.2 - 30.0
-                        && my >= ty
-                        && my <= ty + th
+                if let (Some((tx, ty, _tw, th)), Some((thumb_x, thumb_y, thumb_w, thumb_h))) =
+                    (self.outline_track, self.outline_thumb)
+                {
+                    if mx >= tx - 6.0 && mx <= thumb_x + thumb_w + 8.0 && my >= ty && my <= ty + th
                     {
-                        // Thumb top is recomputed from scroll; approximate by using the visible thumb region via ratio.
-                        let inner_h = (self.outline_content.3 - 22.0).max(1.0);
-                        let total = self.outline_scroll_max + inner_h - 6.0;
-                        let frac = (inner_h / (total + 12.0)).clamp(0.08, 1.0);
-                        let thumb_h = (th * frac).max(34.0);
-                        let thumb_y = ty
-                            + (th - thumb_h)
-                                * if self.outline_scroll_max > 0.0 {
-                                    self.scroll / self.outline_scroll_max
-                                } else {
-                                    0.0
-                                };
-                        if my >= thumb_y && my <= thumb_y + thumb_h {
+                        if mx >= thumb_x - 3.0
+                            && mx <= thumb_x + thumb_w + 3.0
+                            && my >= thumb_y
+                            && my <= thumb_y + thumb_h
+                        {
                             self.dragging_scroll = Some(my - thumb_y);
                             unsafe {
                                 let _ = SetCapture(hwnd);
                             }
                         } else {
-                            self.scroll = ((my - ty) / th * self.outline_scroll_max)
-                                .clamp(0.0, self.outline_scroll_max);
+                            let frac = if th > thumb_h {
+                                ((my - ty - thumb_h * 0.5) / (th - thumb_h)).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            self.scroll = frac * self.outline_scroll_max;
                             self.invalidate();
                         }
                         return;
@@ -2289,8 +2287,13 @@ impl WinApp {
         let Some(hit) = self.toolbar_hits.iter().find(|h| h.action == Action::More) else {
             return;
         };
+        let _ = hit;
         let items = self.more_menu_items();
-        self.open_menu(items, (hit.x, hit.y + hit.h + 6.0));
+        let origin = ((self.client_w as f32 - 20.0 - 278.0).max(8.0), 46.0);
+        self.open_menu(items, origin);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.from_more = true;
+        }
     }
 
     /// The overflow menu. Everything that is not needed on every visit lives here, so the
@@ -2306,6 +2309,29 @@ impl WinApp {
             MenuItem::check("显示系统组件", C::ToggleSystem, settings.show_system),
             MenuItem::check("显示隐藏项", C::ToggleHidden, settings.show_hidden),
             MenuItem::separator(),
+            MenuItem::submenu(
+                "布局",
+                vec![
+                    MenuItem::check(
+                        "居中",
+                        C::SetCanvasDirection(woodnote::settings::CanvasDirection::Center),
+                        settings.canvas_preset.direction
+                            == woodnote::settings::CanvasDirection::Center,
+                    ),
+                    MenuItem::check(
+                        "向左",
+                        C::SetCanvasDirection(woodnote::settings::CanvasDirection::Left),
+                        settings.canvas_preset.direction
+                            == woodnote::settings::CanvasDirection::Left,
+                    ),
+                    MenuItem::check(
+                        "向右",
+                        C::SetCanvasDirection(woodnote::settings::CanvasDirection::Right),
+                        settings.canvas_preset.direction
+                            == woodnote::settings::CanvasDirection::Right,
+                    ),
+                ],
+            ),
             MenuItem::submenu(
                 "画布背景",
                 vec![
@@ -2557,6 +2583,10 @@ impl WinApp {
                     );
                 }
             },
+            C::SetCanvasDirection(direction) => {
+                let preset = CanvasPreset::new(direction, self.core.settings.canvas_preset.style);
+                self.apply_layout_preset(preset);
+            }
             C::DeepScan => {
                 if self.deep_rx.is_some() {
                     self.stop_deep_scan();
@@ -2965,17 +2995,28 @@ impl WinApp {
     }
 
     fn ensure_visible_row(&mut self, row_idx: usize) {
-        let inner_h = (self.outline_content.3 - 22.0).max(1.0);
+        let inner_h = (self.outline_content.3 - 104.0).max(1.0);
+        let height = |r: &woodnote::ui::outline::OutlineRow, selected: Option<&str>| match r.kind {
+            RowKind::Root => 48.0,
+            RowKind::App => 32.0,
+            RowKind::Folder => {
+                38.0 + if selected == Some(r.key.as_str()) {
+                    8.0
+                } else {
+                    0.0
+                }
+            }
+        };
         let mut top = 0.0f32;
         for r in self.core.rows.iter().take(row_idx) {
-            top += if r.kind == RowKind::App { 34.0 } else { 42.0 };
+            top += height(r, self.selected.as_deref());
         }
         let rh = self
             .core
             .rows
             .get(row_idx)
-            .map(|r| if r.kind == RowKind::App { 34.0 } else { 42.0 })
-            .unwrap_or(34.0);
+            .map(|r| height(r, self.selected.as_deref()))
+            .unwrap_or(32.0);
         if top < self.scroll + 4.0 {
             self.scroll = (top - 8.0).max(0.0);
         } else if top + rh > self.scroll + inner_h - 4.0 {

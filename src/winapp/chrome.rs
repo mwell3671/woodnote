@@ -27,11 +27,11 @@ pub const BAR_H: f32 = 56.0;
 pub const BAR_PAD: f32 = 20.0;
 const ROW_Y: f32 = 13.0;
 const ROW_H: f32 = 30.0;
-const SEAL: f32 = 26.0;
-const SEGMENT_W: f32 = 118.0;
-const WINDOW_BUTTON_W: f32 = 34.0;
+const SEAL: f32 = 27.0;
+const WINDOW_BUTTON_W: f32 = 30.0;
+const WINDOW_PAD_RIGHT: f32 = 18.0;
+const ACTION_GAP: f32 = 8.0;
 const SEARCH_MIN: f32 = 180.0;
-const SEARCH_MAX: f32 = 420.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ToolbarLayout {
@@ -54,8 +54,11 @@ pub struct LabelWidths {
     pub wordmark: f32,
     pub tab_outline: f32,
     pub tab_canvas: f32,
+    pub mode_life: f32,
+    pub mode_edit: f32,
     pub refresh: f32,
     pub create: f32,
+    pub more: f32,
 }
 
 pub fn toolbar_layout(w: f32, canvas: bool, labels: LabelWidths) -> ToolbarLayout {
@@ -63,41 +66,61 @@ pub fn toolbar_layout(w: f32, canvas: bool, labels: LabelWidths) -> ToolbarLayou
     let seal = Rect::new(BAR_PAD, (BAR_H - SEAL) * 0.5, SEAL, SEAL);
     let wordmark = row(seal.right() + 10.0, labels.wordmark);
 
-    let tab_outline = row(wordmark.right() + 28.0, labels.tab_outline + 22.0);
-    let tab_canvas = row(tab_outline.right() + 4.0, labels.tab_canvas + 22.0);
+    // The tabs fill the bar height so their active cinnabar underline can sit 10px above
+    // the bottom rule. Brand margin 24px, views gap 2px, then 16px to the next group.
+    let tabs_x = wordmark.right() + 24.0;
+    let tab_outline = Rect::new(tabs_x, 0.0, labels.tab_outline + 22.0, BAR_H);
+    let tab_canvas = Rect::new(
+        tab_outline.right() + 2.0,
+        0.0,
+        labels.tab_canvas + 22.0,
+        BAR_H,
+    );
     let tabs = [tab_outline, tab_canvas];
 
+    // Outlined pill switch: 1.5px rule, 2px inner padding, 23px pills, 13px side padding.
     let segment = canvas.then(|| {
-        let x = if canvas {
-            tab_canvas.right() + 18.0
-        } else {
-            0.0
-        };
-        Rect::new(x, ROW_Y + 1.0, SEGMENT_W, ROW_H - 2.0)
+        let width = labels.mode_life + labels.mode_edit + 2.0 * 26.0 + 7.0;
+        Rect::new(tab_canvas.right() + 16.0, ROW_Y, width, ROW_H)
     });
-    let left_end = segment.map_or(tab_canvas.right(), |s| s.right());
 
-    let window_x = w - BAR_PAD - WINDOW_BUTTON_W * 3.0;
-    let window = [
-        Rect::new(window_x, ROW_Y, WINDOW_BUTTON_W, ROW_H),
-        Rect::new(window_x + WINDOW_BUTTON_W, ROW_Y, WINDOW_BUTTON_W, ROW_H),
-        Rect::new(
-            window_x + WINDOW_BUTTON_W * 2.0,
-            ROW_Y,
-            WINDOW_BUTTON_W,
-            ROW_H,
-        ),
-    ];
-    let more = Rect::new(window_x - 10.0 - 34.0, ROW_Y, 34.0, ROW_H);
-    let create = row(more.x - 8.0 - (labels.create + 30.0), labels.create + 30.0);
-    let refresh = row(
-        create.x - 6.0 - (labels.refresh + 24.0),
-        labels.refresh + 24.0,
+    // Actions are laid out from the right edge inward, every child separated by 8px.
+    let close = Rect::new(
+        w - WINDOW_PAD_RIGHT - WINDOW_BUTTON_W,
+        ROW_Y,
+        WINDOW_BUTTON_W,
+        ROW_H,
     );
+    let maximize = Rect::new(
+        close.x - ACTION_GAP - WINDOW_BUTTON_W,
+        ROW_Y,
+        WINDOW_BUTTON_W,
+        ROW_H,
+    );
+    let minimize = Rect::new(
+        maximize.x - ACTION_GAP - WINDOW_BUTTON_W,
+        ROW_Y,
+        WINDOW_BUTTON_W,
+        ROW_H,
+    );
+    let window = [minimize, maximize, close];
+    // The 1px separator plus its 4px/2px margins occupies 7px in the flex row.
+    let sep_box_x = minimize.x - ACTION_GAP - 7.0;
+    let more_width = 35.6 + labels.more;
+    let more = Rect::new(
+        sep_box_x - ACTION_GAP - more_width,
+        ROW_Y,
+        more_width,
+        ROW_H,
+    );
+    let create_width = 45.6 + labels.create;
+    let create = row(more.x - ACTION_GAP - create_width, create_width);
+    let refresh_width = 35.0 + labels.refresh;
+    let refresh = row(create.x - ACTION_GAP - refresh_width, refresh_width);
 
-    let search_x = left_end + 20.0;
+    let search_x = segment.map_or(tab_canvas.right() + 16.0, |s| s.right() + 18.0);
     let available = refresh.x - 16.0 - search_x;
-    let search = row(search_x, available.clamp(SEARCH_MIN, SEARCH_MAX));
+    let search = Rect::new(search_x, 12.0, available.clamp(SEARCH_MIN, f32::MAX), 32.0);
     ToolbarLayout {
         seal,
         wordmark,
@@ -120,11 +143,14 @@ mod tests {
 
     fn labels() -> LabelWidths {
         LabelWidths {
-            wordmark: 34.0,
+            wordmark: 44.0,
             tab_outline: 52.0,
             tab_canvas: 52.0,
+            mode_life: 24.0,
+            mode_edit: 24.0,
             refresh: 26.0,
             create: 26.0,
+            more: 26.0,
         }
     }
 
@@ -169,8 +195,10 @@ mod tests {
     fn search_keeps_a_useful_width() {
         let narrow = toolbar_layout(1000.0, true, labels());
         assert!(narrow.search.w >= SEARCH_MIN, "{:?}", narrow.search);
+        let base = toolbar_layout(1240.0, true, labels());
+        assert!(base.search.x >= 400.0 && base.search.x <= 420.0);
         let wide = toolbar_layout(1920.0, true, labels());
-        assert_eq!(wide.search.w, SEARCH_MAX);
+        assert!(wide.search.w > base.search.w + 500.0);
     }
 
     #[test]
@@ -179,6 +207,7 @@ mod tests {
         assert!(outline.segment.is_none());
         assert!(outline.tabs[0].x > outline.wordmark.right());
         let canvas = toolbar_layout(1240.0, true, labels());
-        assert_eq!(canvas.segment.map(|s| s.w), Some(SEGMENT_W));
+        assert_eq!(canvas.segment.map(|s| s.w), Some(107.0));
+        assert!(outline.search.x < canvas.search.x);
     }
 }

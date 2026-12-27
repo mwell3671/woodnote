@@ -265,6 +265,7 @@ impl WinApp {
             all_open: self.core.canvas_all_expanded(),
             preset: self.core.settings.canvas_preset,
             layout_menu_open: self.layout_menu_open,
+            more_open: self.menu.as_ref().is_some_and(|m| m.from_more),
             grouping: self.core.settings.grouping,
             scanning: self.scanning || self.deep_rx.is_some(),
             deep_active: self.deep_progress.is_some(),
@@ -375,10 +376,10 @@ impl WinApp {
         // The expensive layer is deliberately neutral. Pointer hover is drawn afterwards in
         // the live frame, so moving across buttons never reloads or rescales the wallpaper.
         let hovered = self.hover_action.take();
-        self.draw_backdrop(w, h);
-        self.draw_toolbar(w, h);
-        self.draw_canvas_controls(w);
-        self.draw_status(w, h);
+        self.draw_backdrop_v2(w, h);
+        self.draw_toolbar_v2(w, h);
+        self.draw_canvas_controls_v2(w);
+        self.draw_status_v2(w, h);
         self.hover_action = hovered;
         self.gdip.end();
         self.gdip.begin(back_dc);
@@ -424,7 +425,7 @@ impl WinApp {
                 if let (Some(scene), Some(back)) = (self.scene_cache.as_ref(), self.back.as_ref()) {
                     scene.present(back.dc);
                 }
-                self.draw_hover_overlay();
+                self.draw_hover_overlay_v2();
                 if let Some(stats) = self.frame_stats.as_mut() {
                     stats.canvas_ns += stage.elapsed().as_nanos();
                     stats.scene_hits += 1;
@@ -443,24 +444,24 @@ impl WinApp {
                     w,
                     (h - STATUS_H - self.canvas_view_top()).max(1.0),
                 );
-                self.draw_canvas(w, h);
+                self.draw_canvas_v2(w, h);
                 self.gdip.reset_clip();
                 if sceneable {
                     self.capture_scene_cache(key, fingerprint);
                 }
-                self.draw_hover_overlay();
+                self.draw_hover_overlay_v2();
                 if let Some(stats) = self.frame_stats.as_mut() {
                     stats.canvas_ns += stage.elapsed().as_nanos();
                 }
             }
             if self.menu.is_some() {
-                self.draw_popup_menu(w, h);
+                self.draw_popup_menu_v2(w, h);
             }
             if self.local_menu_open && self.core.settings.view == ViewMode::Outline {
                 self.draw_local_menu();
             }
             if self.layout_menu_open {
-                self.draw_layout_menu(w, h);
+                self.draw_layout_menu_v2(w, h);
             }
             if self.modal.is_some() {
                 self.draw_modal_overlays(w, h);
@@ -468,7 +469,7 @@ impl WinApp {
             return;
         }
         let stage = Instant::now();
-        self.draw_backdrop(w, h);
+        self.draw_backdrop_v2(w, h);
         if let Some(stats) = self.frame_stats.as_mut() {
             stats.bg_ns += stage.elapsed().as_nanos();
         }
@@ -477,27 +478,27 @@ impl WinApp {
         self.outline_hits.clear();
         self.folder_labels.clear();
         match self.core.settings.view {
-            ViewMode::Outline => self.draw_outline(w, h),
-            ViewMode::Canvas => self.draw_canvas(w, h),
+            ViewMode::Outline => self.draw_outline_v2(w, h),
+            ViewMode::Canvas => self.draw_canvas_v2(w, h),
         }
         if let Some(stats) = self.frame_stats.as_mut() {
             stats.canvas_ns += stage.elapsed().as_nanos();
         }
         let stage = Instant::now();
-        self.draw_toolbar(w, h);
-        self.draw_canvas_controls(w);
-        self.draw_status(w, h);
+        self.draw_toolbar_v2(w, h);
+        self.draw_canvas_controls_v2(w);
+        self.draw_status_v2(w, h);
         if let Some(ed) = self.editor.clone() {
             self.draw_editor_backdrop(&ed);
         }
         if self.menu.is_some() {
-            self.draw_popup_menu(w, h);
+            self.draw_popup_menu_v2(w, h);
         }
         if self.local_menu_open && self.core.settings.view == ViewMode::Outline {
             self.draw_local_menu();
         }
         if self.layout_menu_open {
-            self.draw_layout_menu(w, h);
+            self.draw_layout_menu_v2(w, h);
         }
         if self.modal.is_some() {
             self.draw_modal_overlays(w, h);
@@ -2142,8 +2143,11 @@ impl WinApp {
             wordmark: g.measure_display_text(Display::Brand.text(), display_scale::MEDIUM),
             tab_outline: g.measure_text("文件夹树", BODY, true),
             tab_canvas: g.measure_text("瀑布树图", BODY, true),
+            mode_life: g.measure_text("生命", type_scale::CAPTION, true),
+            mode_edit: g.measure_text("编辑", type_scale::CAPTION, true),
             refresh: g.measure_text("刷新", BODY, false),
             create: g.measure_text("新建", BODY, true),
+            more: g.measure_text("更多", BODY, false),
         };
         let layout = chrome::toolbar_layout(w, canvas, labels);
         let mut hits = Vec::new();

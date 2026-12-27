@@ -211,7 +211,7 @@ impl Default for Settings {
         Self {
             view: ViewMode::Outline,
             canvas_mode: CanvasMode::Life,
-            canvas_preset: CanvasPreset::default(),
+            canvas_preset: CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel),
             grouping: GroupingMode::Category,
             animation: true,
             show_system: false,
@@ -397,6 +397,14 @@ mod tests {
         assert_eq!(
             Settings::from_rows(&rows).unwrap().canvas_background,
             String::new()
+        );
+    }
+
+    #[test]
+    fn new_installations_default_to_the_centred_layout() {
+        assert_eq!(
+            Settings::default().canvas_preset,
+            CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel)
         );
     }
 

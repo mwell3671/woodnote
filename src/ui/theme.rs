@@ -114,6 +114,21 @@ pub const PIGMENT_NAMES: [&str; 8] = [
     "赭石", "藤黄", "汁绿", "石绿", "石青", "黛蓝", "紫檀", "胭脂",
 ];
 
+/// 样稿里的深色颜料，用于枝线、数字和箭头。前八色对应八个一级分类；
+/// 第九、第十个位置沿用赭石与藤黄的深色，保持十列语义色的节奏。
+pub const BRANCH_DEEP: [Rgb; 10] = [
+    Rgb::new(124, 67, 33), // 赭石深
+    Rgb::new(135, 99, 29), // 藤黄深
+    Rgb::new(85, 97, 45),  // 汁绿深
+    Rgb::new(47, 98, 81),  // 石绿深
+    Rgb::new(46, 88, 120), // 石青深
+    Rgb::new(41, 52, 84),  // 黛蓝深
+    Rgb::new(90, 51, 83),  // 紫檀深
+    Rgb::new(124, 42, 68), // 胭脂深
+    Rgb::new(124, 67, 33),
+    Rgb::new(135, 99, 29),
+];
+
 impl Theme {
     pub fn branch(&self, idx: usize) -> Rgb {
         BRANCHES[idx % BRANCHES.len()]
@@ -129,11 +144,11 @@ impl Theme {
     }
 
     pub fn branch_line(&self, idx: usize) -> Rgb {
-        self.branch(idx).blend(self.ink, 0.35)
+        self.branch_deep(idx)
     }
 
     pub fn branch_deep(&self, idx: usize) -> Rgb {
-        self.branch(idx).darken(0.25)
+        BRANCH_DEEP[idx % BRANCH_DEEP.len()]
     }
 }
 

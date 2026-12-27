@@ -2,6 +2,7 @@
 mod chrome;
 mod input;
 mod menu;
+mod paper;
 pub use menu::PopupMenu;
 mod render;
 
@@ -183,6 +184,7 @@ pub struct FrameCacheKey {
     pub all_open: bool,
     pub preset: CanvasPreset,
     pub layout_menu_open: bool,
+    pub more_open: bool,
     pub grouping: GroupingMode,
     pub scanning: bool,
     pub deep_active: bool,
@@ -272,6 +274,7 @@ pub struct WinApp {
     pub outline_content: (f32, f32, f32, f32),
     pub outline_scroll_max: f32,
     pub outline_thumb: Option<(f32, f32, f32, f32)>,
+    pub outline_track: Option<(f32, f32, f32, f32)>,
     pub dragging_scroll: Option<f32>,
     pub branch_slider_drag: bool,
     pub branch_slider_rect: UiRect,
@@ -481,6 +484,7 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         outline_content: (0.0, 0.0, 0.0, 0.0),
         outline_scroll_max: 0.0,
         outline_thumb: None,
+        outline_track: None,
         dragging_scroll: None,
         branch_slider_drag: false,
         branch_slider_rect: (0.0, 0.0, 0.0, 0.0),
@@ -801,6 +805,9 @@ impl WinApp {
 
     /// Frame the current mind-map bounds inside the usable viewport with quiet margins.
     fn fitted_camera(&self) -> (f32, f32, f32) {
+        if woodnote::ui::presentation::active(&self.core.layout) {
+            return woodnote::ui::presentation::camera(self.client_w as f32, self.client_h as f32);
+        }
         let l = &self.core.layout;
         let bw = (l.max_x - l.min_x).max(1.0);
         let bh = (l.max_y - l.min_y).max(1.0);

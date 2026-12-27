@@ -58,6 +58,7 @@ pub struct GdiPlus {
     bg_h: u32,
     scale: f32,
     grain: Option<GrainTile>,
+    paper_grain: Option<GrainTile>,
 }
 
 struct GrainTile {
@@ -257,8 +258,10 @@ impl GdiPlus {
                 bg_h: 0,
                 scale: 1.0,
                 grain: None,
+                paper_grain: None,
             };
             state.build_grain_tile();
+            state.build_paper_grain();
             Some(state)
         }
     }
@@ -329,6 +332,67 @@ impl GdiPlus {
         }
     }
 
+    fn hash_pixel(x: u32, y: u32, seed: u32) -> f32 {
+        let mut h = x
+            .wrapping_mul(0x9E37_79B1)
+            .wrapping_add(y.wrapping_mul(0x85EB_CA77))
+            .wrapping_add(seed.wrapping_mul(0xC2B2_AE3D));
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        h = h.wrapping_mul(0x297A_2D39);
+        h ^= h >> 15;
+        (h & 0x00FF_FFFF) as f32 / 16_777_215.0
+    }
+
+    /// A fine, low-contrast paper tooth embedded as a process-local texture brush. The mock's
+    /// SVG grain is a dark transparent fractal noise; a 220px tile keeps it light and seamless
+    /// enough for top bars, slips and menus without shipping an extra runtime file.
+    fn build_paper_grain(&mut self) {
+        const W: u32 = 220;
+        const H: u32 = 220;
+        let mut pixels = vec![0u8; (W * H * 4) as usize];
+        for py in 0..H {
+            for px in 0..W {
+                // A periodic 3×3 weighted neighbourhood softens the tooth the way the
+                // mock's fractalNoise tile is softly interpolated instead of raw salt noise.
+                let sample = |dx: i32, dy: i32| {
+                    let x = (px as i32 + dx).rem_euclid(W as i32) as u32;
+                    let y = (py as i32 + dy).rem_euclid(H as i32) as u32;
+                    Self::hash_pixel(x, y, 7)
+                };
+                let tooth_value = sample(0, 0) * 0.20
+                    + (sample(-1, 0) + sample(1, 0) + sample(0, -1) + sample(0, 1)) * 0.10
+                    + (sample(-1, -1) + sample(1, -1) + sample(-1, 1) + sample(1, 1)) * 0.05;
+                let tooth = ((tooth_value - 0.30).clamp(0.0, 1.0) * 32.0).round() as u8;
+                let i = ((py * W + px) * 4) as usize;
+                pixels[i..i + 4].copy_from_slice(&[20, 31, 41, tooth]);
+            }
+        }
+        unsafe {
+            let mut bitmap: *mut GpBitmap = std::ptr::null_mut();
+            if GdipCreateBitmapFromScan0(
+                W as i32,
+                H as i32,
+                W as i32 * 4,
+                PIXEL_FORMAT_32BPP_ARGB,
+                Some(pixels.as_ptr()),
+                &mut bitmap,
+            )
+            .0 != 0
+            {
+                return;
+            }
+            let mut brush: *mut GpTexture = std::ptr::null_mut();
+            if GdipCreateTexture(bitmap as *mut GpImage, WrapModeTile, &mut brush).0 != 0 {
+                let _ = GdipDisposeImage(bitmap as *mut GpImage);
+                return;
+            }
+            let _ = GdipDisposeImage(bitmap as *mut GpImage);
+            self.paper_grain = Some(GrainTile { brush });
+        }
+    }
+
     /// Tile the desk with the faint grain texture.
     pub fn draw_grain(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let Some(grain) = self.grain.as_ref() else {
@@ -336,6 +400,41 @@ impl GdiPlus {
         };
         unsafe {
             let _ = GdipFillRectangle(self.graphics, grain.brush as *mut GpBrush, x, y, w, h);
+        }
+    }
+
+    /// Tile paper surfaces with the fine tooth of the mock's grain.svg.
+    pub fn draw_paper_grain(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        let Some(grain) = self.paper_grain.as_ref() else {
+            return;
+        };
+        unsafe {
+            let _ = GdipFillRectangle(self.graphics, grain.brush as *mut GpBrush, x, y, w, h);
+        }
+    }
+
+    pub fn draw_arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        start: f32,
+        sweep: f32,
+        argb: u32,
+        width: f32,
+    ) {
+        let p = self.pen(argb, width);
+        unsafe {
+            let _ = GdipDrawArc(
+                self.graphics,
+                p,
+                cx - radius,
+                cy - radius,
+                radius * 2.0,
+                radius * 2.0,
+                start,
+                sweep,
+            );
         }
     }
 
@@ -500,6 +599,19 @@ impl GdiPlus {
         }
         unsafe {
             let _ = GdipResetClip(self.graphics);
+        }
+    }
+
+    pub fn set_round_clip(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        if self.graphics.is_null() {
+            return;
+        }
+        unsafe {
+            let path = self.round_path(x, y, w, h, r);
+            if !path.is_null() {
+                let _ = GdipSetClipPath(self.graphics, path, CombineModeReplace);
+                let _ = GdipDeletePath(path);
+            }
         }
     }
 
@@ -1037,6 +1149,9 @@ impl Drop for GdiPlus {
                 let _ = GdipDeletePen(p);
             }
             if let Some(grain) = self.grain.take() {
+                let _ = GdipDeleteBrush(grain.brush as *mut GpBrush);
+            }
+            if let Some(grain) = self.paper_grain.take() {
                 let _ = GdipDeleteBrush(grain.brush as *mut GpBrush);
             }
             if !self.format_left.is_null() {
