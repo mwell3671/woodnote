@@ -1,5 +1,5 @@
 //! 自绘弹出菜单：数据、排版和落点。顶栏的「更多」和各处右键菜单共用这一套。
-use woodnote::settings::{CanvasDirection, CanvasRender, GroupingMode};
+use woodnote::settings::{CanvasDirection, CanvasStyle, GroupingMode};
 
 use super::chrome::Rect;
 
@@ -13,7 +13,7 @@ pub enum MenuCommand {
     ClearBackground,
     SetGrouping(GroupingMode),
     SetCanvasDirection(CanvasDirection),
-    SetCanvasRender(CanvasRender),
+    SetCanvasStyle(CanvasStyle),
     DeepScan,
     ResetLayout,
     Settings,

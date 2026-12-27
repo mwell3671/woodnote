@@ -292,6 +292,7 @@ impl WinApp {
     fn scene_fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.core.layout_revision.hash(&mut h);
+        self.core.settings.canvas_render.as_str().hash(&mut h);
         (self.core.settings.canvas_mode as u8).hash(&mut h);
         self.core.camera.x.to_bits().hash(&mut h);
         self.core.camera.y.to_bits().hash(&mut h);
@@ -416,7 +417,10 @@ impl WinApp {
                 self.toolbar_hits.retain(|h| {
                     !matches!(
                         h.action,
-                        Action::GatherBranches | Action::ExpandBranches | Action::ToggleLayoutMenu
+                        Action::GatherBranches
+                            | Action::ExpandBranches
+                            | Action::ToggleLayoutMenu
+                            | Action::SelectCanvasRender(_)
                     )
                 });
                 self.draw_canvas_controls_v2(w);
@@ -451,7 +455,10 @@ impl WinApp {
                 self.toolbar_hits.retain(|h| {
                     !matches!(
                         h.action,
-                        Action::GatherBranches | Action::ExpandBranches | Action::ToggleLayoutMenu
+                        Action::GatherBranches
+                            | Action::ExpandBranches
+                            | Action::ToggleLayoutMenu
+                            | Action::SelectCanvasRender(_)
                     )
                 });
                 self.draw_canvas_controls_v2(w);
@@ -466,9 +473,6 @@ impl WinApp {
             }
             if self.local_menu_open && self.core.settings.view == ViewMode::Outline {
                 self.draw_local_menu();
-            }
-            if self.layout_menu_open {
-                self.draw_layout_menu_v2(w, h);
             }
             if self.modal.is_some() {
                 self.draw_modal_overlays_paper(w, h);
@@ -512,9 +516,6 @@ impl WinApp {
         }
         if self.local_menu_open && self.core.settings.view == ViewMode::Outline {
             self.draw_local_menu();
-        }
-        if self.layout_menu_open {
-            self.draw_layout_menu_v2(w, h);
         }
         if self.modal.is_some() {
             self.draw_modal_overlays_paper(w, h);

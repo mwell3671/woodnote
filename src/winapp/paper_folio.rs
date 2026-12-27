@@ -11,6 +11,25 @@ use woodnote::ui::layout::LayoutKind;
 use woodnote::ui::presentation as pres;
 use woodnote::ui::theme::{Rgb, WARM};
 
+pub(super) fn folio_max_scroll(row_count: usize, z: f32) -> f32 {
+    (row_count as f32 * pres::FOLIO_ROW_H - (pres::FOLIO_RECT.3 - 96.5)).max(0.0) * z
+}
+
+pub(super) fn folio_row_visible_y(
+    y: f32,
+    h: f32,
+    clip_top: f32,
+    clip_bottom: f32,
+) -> Option<(f32, f32)> {
+    let top = y.max(clip_top);
+    let bottom = (y + h).min(clip_bottom);
+    if bottom > top + 1.0 {
+        Some((top, bottom - top))
+    } else {
+        None
+    }
+}
+
 fn stamp(g: &mut GdiPlus, x: f32, y: f32, w: f32, h: f32, z: f32, text: &str) {
     hard_shadow(g, x, y, w, h, 3.0 * z, 1.0 * z, 1.0 * z, WARM.seal.argb(56));
     g.fill_round_rect(x, y, w, h, 3.0 * z, WARM.cinnabar.opaque());
@@ -628,11 +647,17 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32, use_plates: bool) {
             continue;
         };
         let x = wx * z + camx;
-        let y = wy * z + camy;
+        let raw_y = wy * z + camy;
+        let is_dragged = active_drag.as_deref() == Some(n.key.as_str());
+        let y = if is_dragged {
+            raw_y
+        } else {
+            raw_y - app.folio_scroll
+        };
         let w = n.w * z;
         let h = n.h * z;
-        if active_drag.as_deref() == Some(n.key.as_str()) {
-            dragged_geom = Some((n, x, y, w, h));
+        if is_dragged {
+            dragged_geom = Some((n, x, raw_y, w, h));
             continue;
         }
         if y + h < row_clip_top || y > row_clip_bottom {
@@ -720,12 +745,31 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32, use_plates: bool) {
                 1.0 * z,
             );
         }
-        if y + h <= row_clip_bottom + 0.5 && y >= row_clip_top - 0.5 {
-            app.node_screen.insert(n.key.clone(), (x, y, w, h));
+        if let Some((vy, vh)) = folio_row_visible_y(y, h, row_clip_top, row_clip_bottom) {
+            app.node_screen.insert(n.key.clone(), (x, vy, w, vh));
         }
         visible_rows += 1;
     }
     g.restore_clip();
+    if visible_rows == 0 {
+        let msg = if app.core.view.query_active {
+            "没有找到匹配的软件"
+        } else {
+            "此分类暂无软件"
+        };
+        g.draw_text_aligned(
+            fx + 24.0 * z,
+            (row_clip_top + row_clip_bottom) * 0.5 - 18.0,
+            fw - 48.0 * z,
+            36.0,
+            msg,
+            14.0,
+            WARM.ink_3,
+            255,
+            false,
+            1,
+        );
+    }
     if let Some((n, x, y, w, h)) = dragged_geom {
         if let Some(item) = n.item_index.and_then(|i| app.core.catalog.items.get(i)) {
             super::paper_fan::draw_child_slip(
@@ -756,5 +800,50 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32, use_plates: bool) {
     if let Some(stats) = app.frame_stats.as_mut() {
         stats.simple_nodes += visible_rows;
         stats.detail_nodes += 1 + rails.len() as u64 + 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folio_scroll_hit_rects_track_drawn_rows() {
+        let fy = 128.0f32;
+        let z = 1.0f32;
+        let top = fy + 73.0 * z;
+        let bottom = fy + pres::FOLIO_RECT.3 * z - 16.0 * z;
+        let rows = 26usize;
+        let max_s = folio_max_scroll(rows, z);
+        assert!(max_s > 200.0);
+        for raw_scroll in [0.0f32, 180.0, 500.0, 99999.0] {
+            let scroll = raw_scroll.clamp(0.0, max_s);
+            let mut rects: Vec<(usize, (f32, f32, f32, f32))> = Vec::new();
+            for i in 0..rows {
+                let y = (pres::FOLIO_ROW_Y - pres::FOLIO_RECT.1 + fy)
+                    + i as f32 * pres::FOLIO_ROW_H
+                    - scroll;
+                if let Some((vy, vh)) = folio_row_visible_y(y, pres::FOLIO_ROW_H, top, bottom) {
+                    rects.push((i, (fy + 30.0, vy, 350.0, vh)));
+                }
+            }
+            assert!(!rects.is_empty());
+            for &(row_idx, (rx, ry, rw, rh)) in &rects {
+                let hit_y = ry + rh * 0.5;
+                let hit_x = rx + rw * 0.5;
+                let found = rects
+                    .iter()
+                    .find(|(_, (bx, by, bw, bh))| {
+                        hit_x >= *bx && hit_x <= bx + bw && hit_y >= *by && hit_y <= by + bh
+                    })
+                    .map(|(i, _)| *i);
+                assert_eq!(
+                    found,
+                    Some(row_idx),
+                    "hit rect at scroll {scroll} resolved wrong row"
+                );
+            }
+        }
+        assert_eq!(folio_max_scroll(2, z), 0.0);
     }
 }

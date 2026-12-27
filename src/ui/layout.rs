@@ -250,16 +250,93 @@ pub fn manual_layout_nodes_with_options(
     sizes: &NodeSizes,
 ) -> Layout {
     let auto = compute_layout_with_options(catalog, tree, view, collapsed, preset, sizes);
-    let mut out = Layout::default();
+    let mut out = Layout {
+        min_x: f32::INFINITY,
+        min_y: f32::INFINITY,
+        max_x: f32::NEG_INFINITY,
+        max_y: f32::NEG_INFINITY,
+        ..Layout::default()
+    };
+    // Hand-placed coordinates are immutable anchors. Newly visible nodes that have no entry
+    // in `coords` are placed later beside their parent, never on top of anchored cards.
+    let mut placed_rects: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let mut placed_pos: HashMap<String, (f32, f32)> = HashMap::new();
     for n in &auto.nodes {
-        let (x, y) = coords.get(&n.key).copied().unwrap_or((n.x, n.y));
+        if let Some(&(x, y)) = coords.get(&n.key) {
+            let mut m = n.clone();
+            m.x = x;
+            m.y = y;
+            placed_rects.push((m.x, m.y, m.w, m.h));
+            placed_pos.insert(m.key.clone(), (x, y));
+            out.include(m);
+        }
+    }
+
+    let mut lattice: Vec<(i32, i32)> = (-12..=12)
+        .flat_map(|gy| (-12..=12).map(move |gx| (gx, gy)))
+        .collect();
+    lattice.sort_by_key(|&(gx, gy)| (gx.abs().max(gy.abs()), gx * gx + gy * gy, gy, gx));
+
+    fn overlaps_any(
+        rects: &[(f32, f32, f32, f32)],
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        margin: f32,
+    ) -> bool {
+        rects.iter().any(|(rx, ry, rw, rh)| {
+            x < rx + rw + margin
+                && x + w + margin > *rx
+                && y < ry + rh + margin
+                && y + h + margin > *ry
+        })
+    }
+
+    let mut unanchored: Vec<usize> = (0..auto.nodes.len())
+        .filter(|&i| !coords.contains_key(&auto.nodes[i].key))
+        .collect();
+    unanchored.sort_by_key(|&i| (auto.nodes[i].depth, i));
+    for i in unanchored {
+        let n = &auto.nodes[i];
+        let margin = 10.0f32;
+        let mut chosen = (n.x, n.y);
+        if overlaps_any(&placed_rects, chosen.0, chosen.1, n.w, n.h, margin) {
+            let origin = n
+                .parent
+                .as_ref()
+                .and_then(|pk| placed_pos.get(pk).copied())
+                .unwrap_or((n.x, n.y));
+            let px_pitch = n.w + 16.0;
+            let py_pitch = n.h + 10.0;
+            let mut found = None;
+            'search: for &(gx, gy) in &lattice {
+                if gx == 0 && gy == 0 {
+                    continue;
+                }
+                let cx = origin.0 + gx as f32 * px_pitch;
+                let cy = origin.1 + gy as f32 * py_pitch;
+                if !overlaps_any(&placed_rects, cx, cy, n.w, n.h, margin) {
+                    found = Some((cx, cy));
+                    break 'search;
+                }
+            }
+            let mut fallback_y = origin.1 + n.h + 24.0;
+            chosen = found.unwrap_or_else(|| loop {
+                if !overlaps_any(&placed_rects, origin.0, fallback_y, n.w, n.h, margin) {
+                    break (origin.0, fallback_y);
+                }
+                fallback_y += n.h + 10.0;
+            });
+        }
         let mut m = n.clone();
-        m.x = x;
-        m.y = y;
+        m.x = chosen.0;
+        m.y = chosen.1;
+        placed_rects.push((m.x, m.y, m.w, m.h));
+        placed_pos.insert(m.key.clone(), (m.x, m.y));
         out.include(m);
     }
     out.edges = auto.edges;
-    // Manual coordinates invalidate automatic routing; fall back to direct elastic chords.
     for edge in &mut out.edges {
         edge.route.clear();
     }
@@ -512,6 +589,91 @@ mod tests {
         let n = l.node("app").unwrap();
         assert_eq!((n.x, n.y), (-20.0, 77.0));
         assert!(l.node("").is_some());
+    }
+
+    #[test]
+    fn manual_new_nodes_near_parent_never_overlap_anchored_cards() {
+        let mut tree = FolderTree::default_tree();
+        let nested = tree.create("installed_only", "子层目录").unwrap();
+        let mut c = Catalog::new();
+        for i in 0..45 {
+            let fid = if i < 10 {
+                "installed_only"
+            } else if i < 30 {
+                nested.as_str()
+            } else {
+                "cat01"
+            };
+            c.insert_or_replace(item(&format!("m{i}"), &format!("M{i}"), fid));
+        }
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        let mut collapsed = HashSet::new();
+        for f in &tree.folders {
+            if f.id != "installed_only" && f.id != nested && f.id != "cat01" {
+                collapsed.insert(f.id.clone());
+            }
+        }
+        collapsed.insert(nested.clone());
+        let mut coords = HashMap::new();
+        // Cluster anchored cards tightly right where the auto fan would put new items.
+        coords.insert("installed_only".into(), (60.0, 520.0));
+        for i in 0..10 {
+            coords.insert(
+                format!("m{i}"),
+                (
+                    420.0 + (i % 2) as f32 * 240.0,
+                    180.0 + (i / 2) as f32 * 50.0,
+                ),
+            );
+        }
+        for i in 30..40 {
+            coords.insert(format!("m{i}"), (120.0 + (i - 30) as f32 * 235.0, 80.0));
+        }
+        let preset = CanvasPreset::default();
+        let first = manual_layout_nodes_with_options(
+            &c,
+            &tree,
+            &v,
+            &coords,
+            &collapsed,
+            preset,
+            &NodeSizes::default(),
+        );
+        let second = manual_layout_nodes_with_options(
+            &c,
+            &tree,
+            &v,
+            &coords,
+            &collapsed,
+            preset,
+            &NodeSizes::default(),
+        );
+        assert_eq!(
+            first
+                .nodes
+                .iter()
+                .map(|n| (&n.key, n.rect()))
+                .collect::<Vec<_>>(),
+            second
+                .nodes
+                .iter()
+                .map(|n| (&n.key, n.rect()))
+                .collect::<Vec<_>>(),
+            "placement of unanchored nodes must be deterministic"
+        );
+        for (k, &(x, y)) in &coords {
+            let n = first.node(k).unwrap();
+            assert_eq!((n.x, n.y), (x, y), "anchored {k} moved");
+        }
+        for i in 0..first.nodes.len() {
+            for j in (i + 1)..first.nodes.len() {
+                let a = &first.nodes[i];
+                let b = &first.nodes[j];
+                if a.w > 0.0 && b.w > 0.0 {
+                    assert!(!overlaps(a, b), "overlap {} / {}", a.key, b.key);
+                }
+            }
+        }
     }
 
     #[test]

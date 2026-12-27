@@ -36,7 +36,7 @@ use woodnote::app::App;
 use woodnote::scan::deep::{self, DeepProgress};
 use woodnote::scan::{portable, registry, start_menu, steam, store_apps, ScanBatch, SourceStatus};
 use woodnote::settings::{
-    CanvasDirection, CanvasMode, CanvasPreset, CanvasStyle, GroupingMode, ViewMode,
+    CanvasDirection, CanvasMode, CanvasPreset, CanvasRender, CanvasStyle, GroupingMode, ViewMode,
 };
 use woodnote::ui::layout::LayoutKind;
 
@@ -78,6 +78,7 @@ pub enum Action {
     More,
     GatherBranches,
     ExpandBranches,
+    SelectCanvasRender(CanvasRender),
     ToggleLayoutMenu,
     LayoutDirection(CanvasDirection),
     LayoutStyle(CanvasStyle),
@@ -292,6 +293,8 @@ pub struct WinApp {
     pub outline_track: Option<(f32, f32, f32, f32)>,
     pub dragging_scroll: Option<f32>,
     pub branch_slider_drag: bool,
+    pub folio_scroll: f32,
+    pub last_fold_click: Option<Instant>,
     pub branch_slider_rect: UiRect,
     pub node_screen: HashMap<String, (f32, f32, f32, f32)>,
     pub hover_action: Option<Action>,
@@ -504,6 +507,8 @@ pub fn run(data_dir: PathBuf) -> Result<(), String> {
         outline_track: None,
         dragging_scroll: None,
         branch_slider_drag: false,
+        folio_scroll: 0.0,
+        last_fold_click: None,
         branch_slider_rect: (0.0, 0.0, 0.0, 0.0),
         node_screen: HashMap::new(),
         hover_action: None,
@@ -826,10 +831,7 @@ impl WinApp {
 
     /// Frame the current mind-map bounds inside the usable viewport with quiet margins.
     fn fitted_camera(&self) -> (f32, f32, f32) {
-        if woodnote::ui::presentation::active(&self.core.layout)
-            || woodnote::ui::presentation::dense_active(&self.core.layout)
-            || woodnote::ui::presentation::folio_active(&self.core.layout)
-        {
+        if self.core.settings.canvas_render != woodnote::settings::CanvasRender::BranchTree {
             return woodnote::ui::presentation::camera(self.client_w as f32, self.client_h as f32);
         }
         let l = &self.core.layout;

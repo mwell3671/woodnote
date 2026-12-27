@@ -7,8 +7,8 @@ use crate::layout::{ManualLayout, ManualLayouts, NodeSizes};
 use crate::merge::{claim_if_needed, RegistryRecord, ScanReport};
 use crate::model::AppItem;
 use crate::settings::{
-    is_managed_canvas_background, CanvasMode, CanvasPreset, GroupingMode, Settings, ViewMode,
-    AUTO_CLASSIFY_REV,
+    is_managed_canvas_background, CanvasDirection, CanvasMode, CanvasPreset, CanvasRender,
+    CanvasStyle, GroupingMode, Settings, ViewMode, AUTO_CLASSIFY_REV,
 };
 use crate::ui::layout::{compute_layout_with_options, manual_layout_nodes_with_options, Layout};
 use crate::ui::outline::{build_outline, OutlineRow};
@@ -129,26 +129,14 @@ impl App {
         let v = ViewOptions::default();
         let view = build_view(view_catalog, view_folders, &v);
         let rows = build_outline(view_catalog, view_folders, &view);
-        let layout = if initial_view || manual.is_empty() {
-            compute_layout_with_options(
-                view_catalog,
-                view_folders,
-                &view,
-                &canvas_collapsed,
-                settings.canvas_preset,
-                &sizes,
-            )
-        } else {
-            manual_layout_nodes_with_options(
-                view_catalog,
-                view_folders,
-                &view,
-                &manual.coords,
-                &canvas_collapsed,
-                settings.canvas_preset,
-                &sizes,
-            )
-        };
+        let layout = compute_layout_with_options(
+            view_catalog,
+            view_folders,
+            &view,
+            &canvas_collapsed,
+            settings.canvas_preset,
+            &sizes,
+        );
         if settings.canvas_layout_rev != crate::settings::CANVAS_LAYOUT_REV {
             if manual.is_empty() {
                 // Automatic geometry changed. Refit on first launch instead of showing the new
@@ -194,7 +182,7 @@ impl App {
             layout_calls: 0,
             layout_revision: 1,
         };
-        let keep = app.manual_layout();
+        let keep = app.settings.canvas_render == CanvasRender::BranchTree && app.manual_layout();
         app.apply_layout(keep);
         Ok(app)
     }
@@ -254,47 +242,81 @@ impl App {
 
     fn apply_layout(&mut self, keep_motion: bool) {
         let initial = self.is_initial_grouping();
+        let render = self.settings.canvas_render;
         self.layout = {
             let catalog = self.group_catalog.as_ref().unwrap_or(&self.catalog);
             let folders = self.group_folders.as_ref().unwrap_or(&self.folders);
-            if !initial && self.manual_layout() {
-                manual_layout_nodes_with_options(
-                    catalog,
-                    folders,
-                    &self.view,
-                    &self.manual.coords,
-                    &self.canvas_collapsed,
-                    self.settings.canvas_preset,
-                    &self.sizes,
-                )
+            if render == CanvasRender::BranchTree {
+                if !initial && self.manual_layout() {
+                    manual_layout_nodes_with_options(
+                        catalog,
+                        folders,
+                        &self.view,
+                        &self.manual.coords,
+                        &self.canvas_collapsed,
+                        self.settings.canvas_preset,
+                        &self.sizes,
+                    )
+                } else {
+                    compute_layout_with_options(
+                        catalog,
+                        folders,
+                        &self.view,
+                        &self.canvas_collapsed,
+                        self.settings.canvas_preset,
+                        &self.sizes,
+                    )
+                }
             } else {
-                compute_layout_with_options(
+                // Paper modes never read manual snapshots and never depend on direction/style.
+                let paper_preset = CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel);
+                let mut l = compute_layout_with_options(
                     catalog,
                     folders,
                     &self.view,
                     &self.canvas_collapsed,
-                    self.settings.canvas_preset,
+                    paper_preset,
                     &self.sizes,
-                )
+                );
+                let structure_opts = ViewOptions {
+                    query: String::new(),
+                    ..self.options()
+                };
+                let structure_view = build_view(catalog, folders, &structure_opts);
+                if let Some(top_ids) = structure_view.children.get(ROOT).cloned() {
+                    for fid in top_ids {
+                        if !l.index.contains_key(&fid) {
+                            let ci = structure_view.color_of(&fid);
+                            let expanded = !self.canvas_collapsed.contains(&fid);
+                            l.index.insert(fid.clone(), l.nodes.len());
+                            l.nodes.push(crate::ui::layout::LayoutNode {
+                                key: fid.clone(),
+                                kind: crate::ui::layout::LayoutKind::Folder,
+                                x: 0.0,
+                                y: 0.0,
+                                w: 228.0,
+                                h: 52.0,
+                                depth: 1,
+                                color_idx: ci,
+                                parent: Some(ROOT.to_string()),
+                                item_index: None,
+                                folder_id: fid.clone(),
+                                expanded,
+                            });
+                            l.edges.push(crate::ui::layout::LayoutEdge {
+                                from: ROOT.to_string(),
+                                to: fid,
+                                color_idx: ci,
+                                depth: 1,
+                                route: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                crate::ui::presentation::apply(&mut l, render);
+                l
             }
         };
-        let searching = self.view.query_active;
-        let manual = !initial && self.manual_layout();
-        let (view, mode, preset, render) = (
-            self.settings.view,
-            self.settings.canvas_mode,
-            self.settings.canvas_preset,
-            self.settings.canvas_render,
-        );
-        crate::ui::presentation::apply(
-            &mut self.layout,
-            view,
-            mode,
-            preset,
-            render,
-            manual,
-            searching,
-        );
         let life_canvas =
             self.settings.view == ViewMode::Canvas && self.settings.canvas_mode == CanvasMode::Life;
         if life_canvas {
@@ -507,13 +529,179 @@ impl App {
     }
 
     pub fn set_canvas_mode(&mut self, mode: CanvasMode) -> Result<(), String> {
-        if self.settings.canvas_mode != mode {
+        let switched_render =
+            mode == CanvasMode::Edit && self.settings.canvas_render != CanvasRender::BranchTree;
+        if switched_render {
+            self.settings.canvas_render = CanvasRender::BranchTree;
+        }
+        if self.settings.canvas_mode != mode || switched_render {
             self.settings.canvas_mode = mode;
             self.jelly = None;
             self.rebuild(false);
             self.save_settings()?;
         }
         Ok(())
+    }
+
+    /// Switch the explicit canvas render mode and persist it; manual snapshots stay untouched.
+    pub fn set_canvas_render(&mut self, render: CanvasRender) -> Result<bool, String> {
+        if self.settings.canvas_render == render {
+            return Ok(false);
+        }
+        let old_render = self.settings.canvas_render;
+        let old_mode = self.settings.canvas_mode;
+        let old_collapsed = self.canvas_collapsed.clone();
+        self.settings.canvas_render = render;
+        if render != CanvasRender::BranchTree {
+            self.settings.canvas_mode = CanvasMode::Life;
+        }
+        if render == CanvasRender::PaperFolio {
+            self.normalize_single_folio();
+        }
+        self.rebuild(true);
+        if let Err(e) = self.save_settings().and_then(|_| self.save_canvas_state()) {
+            self.settings.canvas_render = old_render;
+            self.settings.canvas_mode = old_mode;
+            self.canvas_collapsed = old_collapsed;
+            self.rebuild(false);
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    fn top_folder_id(&self, id: &str) -> String {
+        let folders = self.active_folders();
+        let mut cur = id.to_string();
+        for _ in 0..folders.folders.len().max(1) {
+            let Some(f) = folders.get(&cur) else {
+                break;
+            };
+            if f.parent_id == ROOT || f.parent_id.is_empty() {
+                break;
+            }
+            cur = f.parent_id.clone();
+        }
+        cur
+    }
+
+    fn expanded_top_ids(&self) -> Vec<String> {
+        self.active_folders()
+            .ordered_children(ROOT)
+            .into_iter()
+            .filter(|id| !self.canvas_collapsed.contains(id))
+            .collect()
+    }
+
+    fn normalize_single_folio(&mut self) {
+        let expanded = self.expanded_top_ids();
+        let Some(keep) = expanded.first() else {
+            return;
+        };
+        for id in expanded.iter().skip(1) {
+            self.canvas_collapsed.insert(id.clone());
+        }
+        self.canvas_collapsed.remove(keep);
+    }
+
+    pub fn open_folio_only(&mut self, folder_id: &str) -> Result<bool, String> {
+        let top = self.top_folder_id(folder_id);
+        if !self.active_folders().contains(&top) {
+            return Ok(false);
+        }
+        let before = self.canvas_collapsed.clone();
+        for top_id in self.active_folders().ordered_children(ROOT) {
+            if top_id != top {
+                self.canvas_collapsed.insert(top_id);
+            }
+        }
+        let mut subtree = self.active_folders().descendants(&top);
+        subtree.insert(top);
+        for id in subtree {
+            self.canvas_collapsed.remove(&id);
+        }
+        let changed = self.canvas_collapsed != before;
+        if changed {
+            self.rebuild(true);
+            self.save_canvas_state()?;
+        }
+        Ok(changed)
+    }
+
+    pub fn set_column_expanded(&mut self, folder_id: &str, open: bool) -> Result<bool, String> {
+        let top = self.top_folder_id(folder_id);
+        if !self.active_folders().contains(&top) {
+            return Ok(false);
+        }
+        let before = self.canvas_collapsed.clone();
+        if open {
+            let mut subtree = self.active_folders().descendants(&top);
+            subtree.insert(top);
+            for id in subtree {
+                self.canvas_collapsed.remove(&id);
+            }
+        } else {
+            self.canvas_collapsed.insert(top);
+        }
+        let changed = self.canvas_collapsed != before;
+        if changed {
+            self.rebuild(true);
+            self.save_canvas_state()?;
+        }
+        Ok(changed)
+    }
+
+    pub fn set_canvas_fold_open(
+        &mut self,
+        open: bool,
+        preferred: Option<&str>,
+    ) -> Result<bool, String> {
+        if self.settings.canvas_render == CanvasRender::PaperFolio {
+            if !open {
+                return self.gather_canvas_branches();
+            }
+            let expanded = self.expanded_top_ids();
+            if !expanded.is_empty() {
+                if expanded.len() == 1 {
+                    return Ok(false);
+                }
+                if let Some(p) = preferred {
+                    let pt = self.top_folder_id(p);
+                    if expanded.contains(&pt) {
+                        let keep = pt;
+                        for id in &expanded {
+                            if *id != keep {
+                                self.canvas_collapsed.insert(id.clone());
+                            }
+                        }
+                        self.rebuild(true);
+                        self.save_canvas_state()?;
+                        return Ok(true);
+                    }
+                }
+                self.normalize_single_folio();
+                self.rebuild(true);
+                self.save_canvas_state()?;
+                return Ok(true);
+            }
+            let chosen = preferred
+                .map(|p| self.top_folder_id(p))
+                .filter(|id| self.active_folders().contains(id) && self.view.count_of(id) > 0)
+                .or_else(|| {
+                    self.active_folders()
+                        .ordered_children(ROOT)
+                        .into_iter()
+                        .find(|id| self.view.count_of(id) > 0)
+                });
+            return match chosen {
+                Some(id) => self.open_folio_only(&id),
+                None => Ok(false),
+            };
+        }
+        if open {
+            self.expand_all_canvas_branches()
+        } else {
+            self.gather_canvas_branches()
+        }
     }
 
     /// Switch direction/arrangement without touching any preset's hand-placed snapshot. The
@@ -645,6 +833,9 @@ impl App {
     }
 
     pub fn expand_all_canvas_branches(&mut self) -> Result<bool, String> {
+        if self.settings.canvas_render == CanvasRender::PaperFolio {
+            return self.set_canvas_fold_open(true, None);
+        }
         let active: HashSet<String> = self
             .active_folders()
             .folders
@@ -686,6 +877,21 @@ impl App {
     pub fn toggle_canvas_expanded(&mut self, id: &str) -> Result<(), String> {
         if id == ROOT || !self.active_folders().contains(id) {
             return Ok(());
+        }
+        match self.settings.canvas_render {
+            CanvasRender::PaperFolio => {
+                let top = self.top_folder_id(id);
+                if self.canvas_is_expanded(&top) && self.expanded_top_ids().len() == 1 {
+                    return self.gather_canvas_branches().map(|_| ());
+                }
+                return self.open_folio_only(&top).map(|_| ());
+            }
+            CanvasRender::PaperColumns => {
+                let top = self.top_folder_id(id);
+                let open = !self.canvas_is_expanded(&top);
+                return self.set_column_expanded(&top, open).map(|_| ());
+            }
+            CanvasRender::BranchTree => {}
         }
         if !self.canvas_collapsed.remove(id) {
             self.canvas_collapsed.insert(id.to_string());
@@ -882,7 +1088,7 @@ impl App {
 
     /// Persist a snapshot of the current displayed layout as the manual layout.
     pub fn snapshot_manual(&mut self) -> Result<(), String> {
-        if self.is_initial_grouping() {
+        if self.is_initial_grouping() || self.settings.canvas_render != CanvasRender::BranchTree {
             return Ok(());
         }
         self.manual.coords.clear();
@@ -893,7 +1099,7 @@ impl App {
     }
 
     pub fn mark_manual_changed(&mut self) -> Result<(), String> {
-        if self.is_initial_grouping() {
+        if self.is_initial_grouping() || self.settings.canvas_render != CanvasRender::BranchTree {
             return Ok(());
         }
         // Called after edit-mode drags updated self.manual and self.layout live.
@@ -1157,6 +1363,8 @@ mod tests {
     fn manual_snapshot_survives_switch_to_life_and_reset_clears() {
         let dir = tmpdir("manual");
         let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
         app.catalog.insert_or_replace(sample("a", "Alpha", "cat01"));
         app.save_catalog().unwrap();
         app.rebuild(false);
@@ -1198,6 +1406,8 @@ mod tests {
         let right = CanvasPreset::new(CanvasDirection::Right, CanvasStyle::Repel);
         let left = CanvasPreset::new(CanvasDirection::Left, CanvasStyle::Tidy);
         let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
         app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
         app.save_catalog().unwrap();
         app.expand_all_canvas_branches().unwrap();
@@ -1244,6 +1454,8 @@ mod tests {
     fn legacy_single_manual_file_migrates_without_being_deleted() {
         let dir = tmpdir("legacy_layout");
         let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
         app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
         app.save_catalog().unwrap();
         app.expand_all_canvas_branches().unwrap();
@@ -1275,6 +1487,8 @@ mod tests {
     fn failed_preset_persistence_rolls_back_memory_and_settings() {
         let dir = tmpdir("preset_rollback");
         let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
         app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
         app.save_catalog().unwrap();
         app.expand_all_canvas_branches().unwrap();
@@ -1439,6 +1653,8 @@ mod tests {
     fn open_all_and_gather_persist_and_gather_leaves_only_first_level() {
         let dir = tmpdir("branch_toggle");
         let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
         let nested = app.create_folder("cat02", "深层").unwrap();
         app.catalog
             .insert_or_replace(sample("deep-app", "Deep", &nested));
@@ -1481,6 +1697,8 @@ mod tests {
     fn canvas_preset_and_independent_card_sizes_survive_restart_and_auto_reset() {
         let dir = tmpdir("flow_sizes");
         let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
         app.catalog.insert_or_replace(sample("a", "Alpha", "cat02"));
         app.save_catalog().unwrap();
         let center = CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel);
@@ -1573,5 +1791,348 @@ mod tests {
         assert!(!App::load(&dir).unwrap().settings.canvas_wallpaper);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&source_dir);
+    }
+    fn mode_fixture_dir(name: &str) -> PathBuf {
+        let dir = tmpdir(name);
+        let mut tree = FolderTree::default_tree();
+        let nested = tree.create("cat02", "嵌套工具").unwrap();
+        let mut catalog = Catalog::new();
+        for fid in [
+            "cat01",
+            "cat02",
+            "cat03",
+            "cat04",
+            "cat05",
+            "cat06",
+            "cat07",
+            "cat08",
+            "cat09",
+            "inbox",
+            "installed_only",
+        ] {
+            for k in 0..5 {
+                catalog.insert_or_replace(sample(
+                    &format!("{fid}-{k}"),
+                    &format!("Tool {fid} {k}"),
+                    fid,
+                ));
+            }
+        }
+        for k in 0..3 {
+            catalog.insert_or_replace(sample(
+                &format!("nested-{k}"),
+                &format!("NestedTool{k}"),
+                &nested,
+            ));
+        }
+        tree.save(&dir.join("folders.tsv")).unwrap();
+        catalog.save(&dir.join("catalog.tsv")).unwrap();
+        dir
+    }
+
+    fn assert_in_mode(app: &App, mode: CanvasRender) {
+        assert_eq!(
+            app.settings.canvas_render, mode,
+            "canvas render mode drifted"
+        );
+        match mode {
+            CanvasRender::PaperFolio => {
+                assert!(app.expanded_top_ids().len() <= 1);
+                let sheets = app
+                    .layout
+                    .nodes
+                    .iter()
+                    .filter(|n| n.rect() == crate::ui::presentation::FOLIO_RECT)
+                    .count();
+                if app.expanded_top_ids().is_empty() {
+                    assert_eq!(sheets, 0, "overview must not have an open folio sheet");
+                    assert!(
+                        app.layout.nodes.iter().all(|n| n.depth <= 1),
+                        "overview layout contains hidden child nodes"
+                    );
+                } else {
+                    assert_eq!(sheets, 1, "expected exactly one folio sheet");
+                    assert_eq!(
+                        app.layout.node(&app.expanded_top_ids()[0]).unwrap().rect(),
+                        crate::ui::presentation::FOLIO_RECT
+                    );
+                }
+            }
+            CanvasRender::PaperColumns => {
+                assert_eq!(
+                    app.layout.node(ROOT).unwrap().rect(),
+                    crate::ui::presentation::DENSE_ROOT_RECT
+                );
+                for n in app
+                    .layout
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == crate::ui::layout::LayoutKind::Folder && n.depth == 1)
+                {
+                    assert_eq!(
+                        (n.y, n.h),
+                        (
+                            crate::ui::presentation::DENSE_COL_TOP,
+                            crate::ui::presentation::DENSE_HEAD_H
+                        )
+                    );
+                    assert!(n.w >= 72.0);
+                }
+            }
+            CanvasRender::BranchTree => {
+                assert!(!app
+                    .layout
+                    .nodes
+                    .iter()
+                    .any(|n| n.rect() == crate::ui::presentation::FOLIO_RECT));
+            }
+        }
+    }
+
+    #[test]
+    fn three_canvas_modes_never_bleed_across_operations() {
+        for mode in [
+            CanvasRender::PaperFolio,
+            CanvasRender::PaperColumns,
+            CanvasRender::BranchTree,
+        ] {
+            let dir = mode_fixture_dir(&format!("sm_{}", mode.as_str()));
+            let mut app = App::load(&dir).unwrap();
+            app.set_view(ViewMode::Canvas).unwrap();
+            app.set_canvas_render(mode).unwrap();
+            assert_in_mode(&app, mode);
+
+            app.gather_canvas_branches().unwrap();
+            assert_in_mode(&app, mode);
+            app.toggle_canvas_expanded("cat02").unwrap();
+            assert_in_mode(&app, mode);
+            assert!(app.canvas_is_expanded("cat02"));
+
+            app.toggle_canvas_expanded("cat03").unwrap();
+            assert_in_mode(&app, mode);
+            match mode {
+                CanvasRender::PaperFolio => {
+                    assert_eq!(app.expanded_top_ids(), vec!["cat03".to_string()]);
+                }
+                CanvasRender::PaperColumns | CanvasRender::BranchTree => {
+                    assert!(app.canvas_is_expanded("cat02") && app.canvas_is_expanded("cat03"));
+                }
+            }
+
+            app.toggle_canvas_expanded("cat04").unwrap();
+            assert_in_mode(&app, mode);
+            app.set_canvas_fold_open(true, Some("cat04")).unwrap();
+            assert_in_mode(&app, mode);
+            if mode == CanvasRender::PaperFolio {
+                assert_eq!(app.expanded_top_ids().len(), 1);
+            } else {
+                assert!(app.canvas_all_expanded());
+            }
+            app.set_canvas_fold_open(false, None).unwrap();
+            assert_in_mode(&app, mode);
+            assert!(app.canvas_all_gathered());
+
+            app.set_canvas_fold_open(true, Some("cat05")).unwrap();
+            assert_in_mode(&app, mode);
+            if mode == CanvasRender::PaperFolio {
+                assert_eq!(app.expanded_top_ids(), vec!["cat05".to_string()]);
+            }
+
+            app.set_query("Tool cat05 1");
+            assert_in_mode(&app, mode);
+            app.set_query("zzzz_no_match_99999");
+            assert_in_mode(&app, mode);
+            app.set_query("");
+            assert_in_mode(&app, mode);
+
+            let before_preset: Vec<_> = app.layout.nodes.iter().map(|n| n.rect()).collect();
+            app.set_canvas_preset(
+                CanvasPreset::new(CanvasDirection::Left, CanvasStyle::Tidy),
+                false,
+            )
+            .unwrap();
+            assert_in_mode(&app, mode);
+            if mode != CanvasRender::BranchTree {
+                assert_eq!(
+                    app.layout
+                        .nodes
+                        .iter()
+                        .map(|n| n.rect())
+                        .collect::<Vec<_>>(),
+                    before_preset,
+                    "Paper geometry must ignore direction/style preset"
+                );
+            }
+
+            app.save_settings().unwrap();
+            let rects_before: Vec<_> = app
+                .layout
+                .nodes
+                .iter()
+                .map(|n| (n.key.clone(), n.rect()))
+                .collect();
+            let reloaded = App::load(&dir).unwrap();
+            assert_in_mode(&reloaded, mode);
+            for (k, r) in rects_before {
+                if let Some(n) = reloaded.layout.node(&k) {
+                    assert_eq!(n.rect(), r, "reload changed position of {k} in {mode:?}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn paper_operations_never_touch_manual_snapshot_bytes_or_positions() {
+        let dir = mode_fixture_dir("manual_guard");
+        let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
+        app.toggle_canvas_expanded("cat01").unwrap();
+        app.toggle_canvas_expanded("cat02").unwrap();
+        app.rebuild(false);
+
+        let mut manual = crate::layout::ManualLayout::new();
+        let mut keys: Vec<String> = app
+            .layout
+            .nodes
+            .iter()
+            .map(|n| n.key.clone())
+            .take(38)
+            .collect();
+        keys.push(app.layout.node(ROOT).unwrap().key.clone());
+        for (i, k) in keys.iter().enumerate() {
+            manual.set(
+                k,
+                80.0 + (i % 5) as f32 * 260.0,
+                90.0 + (i / 5) as f32 * 95.0,
+            );
+        }
+        app.manual = manual;
+        app.manuals
+            .set(app.settings.canvas_preset, app.manual.clone());
+        app.save_manual().unwrap();
+        let original_bytes = std::fs::read(&app.paths.layouts).unwrap();
+        let original_manual = app.manual.clone();
+        let original_manuals = app.manuals.clone();
+
+        assert_eq!(std::fs::read(&app.paths.layouts).unwrap(), original_bytes);
+        app.set_canvas_render(CanvasRender::PaperFolio).unwrap();
+        app.open_folio_only("installed_only").unwrap();
+        assert_eq!(std::fs::read(&app.paths.layouts).unwrap(), original_bytes);
+        app.toggle_canvas_expanded("cat03").unwrap();
+        app.set_query("NestedTool1");
+        assert_eq!(std::fs::read(&app.paths.layouts).unwrap(), original_bytes);
+        app.set_query("zzzz_none");
+        app.set_query("");
+        app.set_canvas_fold_open(false, None).unwrap();
+        app.set_canvas_fold_open(true, Some("cat02")).unwrap();
+        app.snapshot_manual().unwrap();
+        app.mark_manual_changed().unwrap();
+        app.set_canvas_render(CanvasRender::PaperColumns).unwrap();
+        app.set_column_expanded("installed_only", true).unwrap();
+        app.toggle_canvas_expanded("cat06").unwrap();
+        app.set_column_expanded("cat06", false).unwrap();
+        app.set_canvas_fold_open(true, None).unwrap();
+        app.set_canvas_fold_open(false, None).unwrap();
+
+        assert_eq!(
+            std::fs::read(&app.paths.layouts).unwrap(),
+            original_bytes,
+            "layouts.tsv rewritten during Paper ops"
+        );
+        assert_eq!(
+            app.manual, original_manual,
+            "in-memory manual changed in Paper modes"
+        );
+        assert_eq!(app.manuals, original_manuals);
+
+        app.set_canvas_render(CanvasRender::BranchTree).unwrap();
+        assert_eq!(app.manual, original_manual);
+        for (k, &(x, y)) in &original_manual.coords {
+            if let Some(n) = app.layout.node(k) {
+                assert_eq!(
+                    (n.x, n.y),
+                    (x, y),
+                    "anchored {k} not restored in BranchTree"
+                );
+            }
+        }
+        app.save_settings().unwrap();
+        let reloaded = App::load(&dir).unwrap();
+        assert_eq!(reloaded.settings.canvas_render, CanvasRender::BranchTree);
+        assert_eq!(
+            std::fs::read(&reloaded.paths.layouts).unwrap(),
+            original_bytes
+        );
+        for (k, &(x, y)) in &reloaded.manual.coords {
+            if let Some(n) = reloaded.layout.node(k) {
+                assert_eq!((n.x, n.y), (x, y), "after reload anchored {k} moved");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branch_manual_expanding_installed_and_nested_keeps_anchors_and_zero_overlap() {
+        let dir = mode_fixture_dir("manual_expand");
+        let mut app = App::load(&dir).unwrap();
+        app.settings.canvas_render = CanvasRender::BranchTree;
+        app.save_settings().unwrap();
+        // Pre-arrange and anchor most existing nodes tightly around the centre region.
+        app.toggle_canvas_expanded("cat01").unwrap();
+        app.rebuild(false);
+        let mut manual = crate::layout::ManualLayout::new();
+        for (i, n) in app.layout.nodes.iter().take(60).enumerate() {
+            manual.set(
+                &n.key,
+                300.0 + (i % 8) as f32 * 240.0,
+                120.0 + (i / 8) as f32 * 90.0,
+            );
+        }
+        app.manual = manual;
+        app.save_manual().unwrap();
+        let before_manual = app.manual.clone();
+        let before_bytes = std::fs::read(&app.paths.layouts).unwrap();
+
+        app.toggle_canvas_expanded("installed_only").unwrap();
+        app.toggle_canvas_expanded("cat02").unwrap();
+        let nested = app
+            .active_folders()
+            .ordered_children("cat02")
+            .into_iter()
+            .find(|id| id != "cat02" && !crate::folders::FolderTree::protected(id))
+            .unwrap();
+        if !app.canvas_is_expanded(&nested) {
+            app.toggle_canvas_expanded(&nested).unwrap();
+        }
+        app.rebuild(false);
+
+        assert_eq!(app.manual, before_manual);
+        assert_eq!(std::fs::read(&app.paths.layouts).unwrap(), before_bytes);
+        for (k, &(x, y)) in &before_manual.coords {
+            if let Some(n) = app.layout.node(k) {
+                assert_eq!(
+                    (n.x, n.y),
+                    (x, y),
+                    "anchored {k} moved when expanding new branches"
+                );
+            }
+        }
+        for (i, a) in app.layout.nodes.iter().enumerate() {
+            for b in app.layout.nodes.iter().skip(i + 1) {
+                let overlap = a.w > 0.0
+                    && b.w > 0.0
+                    && a.x < b.x + b.w
+                    && a.x + a.w > b.x
+                    && a.y < b.y + b.h
+                    && a.y + a.h > b.y;
+                assert!(!overlap, "manual branch overlap {} / {}", a.key, b.key);
+            }
+        }
+        assert!(app.layout.nodes.iter().any(
+            |n| n.folder_id == "installed_only" && n.kind == crate::ui::layout::LayoutKind::App
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

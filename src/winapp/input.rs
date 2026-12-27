@@ -691,6 +691,17 @@ impl WinApp {
                 Err(e) => self.set_status(e, true),
             },
             Action::ModeEdit => {
+                let mut switched_to_branch = false;
+                if self.core.settings.canvas_render != CanvasRender::BranchTree {
+                    match self.core.set_canvas_render(CanvasRender::BranchTree) {
+                        Ok(_) => switched_to_branch = true,
+                        Err(e) => {
+                            self.set_status(e, true);
+                            self.invalidate();
+                            return;
+                        }
+                    }
+                }
                 if self.core.is_initial_grouping() {
                     self.set_status("首字母分组仅用于浏览，请先切回自分类再编辑", true);
                     self.invalidate();
@@ -699,7 +710,11 @@ impl WinApp {
                 match self.core.set_canvas_mode(CanvasMode::Edit) {
                     Ok(()) => {
                         self.set_status(
-                            "编辑模式 · 直接拖动排版；拖到文件夹卡片改分支；Alt 可暂时关闭吸附",
+                            if switched_to_branch {
+                                "手动摆位置在枝图模式下进行 · 已切换为「枝图」并进入编辑模式"
+                            } else {
+                                "编辑模式 · 直接拖动排版；拖到文件夹卡片改分支；Alt 可暂时关闭吸附"
+                            },
                             false,
                         );
                     }
@@ -765,8 +780,9 @@ impl WinApp {
             }
             Action::GatherBranches => self.set_branches_open(false),
             Action::ExpandBranches => self.set_branches_open(true),
+            Action::SelectCanvasRender(mode) => self.select_canvas_render_ui(mode),
             Action::ToggleLayoutMenu => {
-                self.layout_menu_open = !self.layout_menu_open;
+                self.layout_menu_open = false;
                 self.layout_flyout = None;
                 self.invalidate();
                 return;
@@ -822,27 +838,64 @@ impl WinApp {
 
     fn set_branches_open(&mut self, open: bool) {
         self.reset_frame_stats();
-        let result = if open {
-            self.core.expand_all_canvas_branches()
-        } else {
-            self.core.gather_canvas_branches()
-        };
-        match result {
+        let mode = self.core.settings.canvas_render;
+        match self
+            .core
+            .set_canvas_fold_open(open, self.selected.as_deref())
+        {
             Ok(changed) => {
+                if changed || !open {
+                    self.folio_scroll = 0.0;
+                }
                 if changed {
-                    self.set_status(
-                        if open {
-                            "已开枝：展开全部分支"
-                        } else {
-                            "已合枝：只保留一级目录"
-                        },
-                        false,
-                    );
+                    let msg = match (mode, open) {
+                        (CanvasRender::PaperFolio, true) => "纸叶：展开单张大纸叶",
+                        (CanvasRender::PaperFolio, false) => "纸叶：已合回纸叶总览",
+                        (CanvasRender::PaperColumns, true) => "纸列：已展开全部列的软件纸签",
+                        (CanvasRender::PaperColumns, false) => "纸列：已收起各列软件，只留列头",
+                        (CanvasRender::BranchTree, true) => "已开枝：展开全部分支",
+                        (CanvasRender::BranchTree, false) => "已合枝：只保留一级目录",
+                    };
+                    self.set_status(msg, false);
                 }
                 self.refit_canvas();
             }
             Err(e) => self.set_status(e, true),
         }
+        self.ensure_timer();
+        self.invalidate();
+    }
+
+    fn select_canvas_render_ui(&mut self, mode: CanvasRender) {
+        match self.core.set_canvas_render(mode) {
+            Ok(_) => {
+                self.folio_scroll = 0.0;
+                self.layout_menu_open = false;
+                let (cx, cy, cz) =
+                    woodnote::ui::presentation::camera(self.client_w as f32, self.client_h as f32);
+                if self.core.settings.animation {
+                    self.core.camera.set_target(cx, cy);
+                    self.core.camera.set_zoom_target(cz);
+                } else {
+                    self.core.camera.jump_to(cx, cy, cz);
+                }
+                self.set_status(format!("画布样式：{}", mode.label()), false);
+                self.ensure_timer();
+            }
+            Err(e) => self.set_status(e, true),
+        }
+        self.invalidate();
+    }
+
+    fn apply_layout_from_more(&mut self, preset: CanvasPreset) {
+        if self.core.settings.canvas_render != CanvasRender::BranchTree {
+            if let Err(e) = self.core.set_canvas_render(CanvasRender::BranchTree) {
+                self.set_status(e, true);
+                self.invalidate();
+                return;
+            }
+        }
+        self.apply_layout_preset(preset);
         self.ensure_timer();
         self.invalidate();
     }
@@ -991,7 +1044,7 @@ impl WinApp {
             .iter()
             .map(|n| self.node_screen.get(&n.key).copied())
             .collect();
-        let app_first = woodnote::ui::presentation::folio_active(&self.core.layout);
+        let app_first = self.core.settings.canvas_render == CanvasRender::PaperFolio;
         hit_from_screens(&order, &kinds, &rects, x, y, app_first)
             .map(|ni| (self.core.layout.nodes[ni].key.clone(), kinds[ni]))
     }
@@ -1808,25 +1861,36 @@ impl WinApp {
                 }
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
                     self.selected = Some(key.clone());
-                    if self.core.is_initial_grouping()
-                        && kind == LayoutKind::Folder
-                        && self.core.settings.canvas_render == CanvasRender::Paper
-                        && woodnote::ui::presentation::folio_active(&self.core.layout)
-                        && !self.core.canvas_is_expanded(&key)
-                    {
-                        let children = self.core.active_folders().ordered_children(ROOT);
-                        self.core.canvas_collapsed.clear();
-                        for id in children {
-                            if id != key {
-                                self.core.canvas_collapsed.insert(id);
+                    let is_top_folder = self
+                        .core
+                        .active_folders()
+                        .get(&key)
+                        .is_some_and(|f| f.parent_id == ROOT);
+                    if kind == LayoutKind::Folder && is_top_folder {
+                        match self.core.settings.canvas_render {
+                            CanvasRender::PaperFolio if !self.core.canvas_is_expanded(&key) => {
+                                if let Err(e) = self.core.open_folio_only(&key) {
+                                    self.set_status(e, true);
+                                }
+                                self.folio_scroll = 0.0;
+                                self.selected = Some(key);
+                                self.last_fold_click = Some(std::time::Instant::now());
+                                self.ensure_timer();
+                                self.invalidate();
+                                return;
                             }
+                            CanvasRender::PaperColumns => {
+                                if let Err(e) = self.core.toggle_canvas_expanded(&key) {
+                                    self.set_status(e, true);
+                                }
+                                self.selected = Some(key);
+                                self.last_fold_click = Some(std::time::Instant::now());
+                                self.ensure_timer();
+                                self.invalidate();
+                                return;
+                            }
+                            _ => {}
                         }
-                        self.core.rebuild(true);
-                        let _ = self.core.save_canvas_state();
-                        self.refit_canvas();
-                        self.ensure_timer();
-                        self.invalidate();
-                        return;
                     }
                     if kind != LayoutKind::Root && !self.core.is_initial_grouping() {
                         self.reset_frame_stats();
@@ -1924,29 +1988,6 @@ impl WinApp {
         }
         let Some(drag) = self.drag.take() else { return };
         if !drag.active {
-            // In the default paper folio a plain click on a rail slip opens that branch in
-            // place of the current folio. (The spring branch view keeps its original click.)
-            if drag.domain == DragDomain::Canvas
-                && drag.kind == LayoutKind::Folder
-                && self.core.settings.canvas_render == CanvasRender::Paper
-                && self.core.settings.view == ViewMode::Canvas
-                && woodnote::ui::presentation::folio_active(&self.core.layout)
-                && !self.core.canvas_is_expanded(&drag.key)
-            {
-                let children = self.core.active_folders().ordered_children(ROOT);
-                let chosen = drag.key.clone();
-                self.core.canvas_collapsed.clear();
-                for id in children {
-                    if id != chosen {
-                        self.core.canvas_collapsed.insert(id);
-                    }
-                }
-                self.core.rebuild(true);
-                let _ = self.core.save_canvas_state();
-                self.selected = Some(chosen);
-                self.refit_canvas();
-                self.ensure_timer();
-            }
             self.invalidate();
             return;
         }
@@ -2011,6 +2052,8 @@ impl WinApp {
                                 if changed {
                                     moved_ok = true;
                                     if drag.kind == LayoutKind::App
+                                        && self.core.settings.canvas_render
+                                            == CanvasRender::BranchTree
                                         && self.core.manual.coords.remove(&drag.key).is_some()
                                     {
                                         let _ = self.core.save_manual();
@@ -2232,6 +2275,18 @@ impl WinApp {
             ViewMode::Canvas => {
                 if let Some((key, kind)) = self.canvas_node_at(mx, my) {
                     if kind == LayoutKind::Folder {
+                        if self.core.settings.canvas_render == CanvasRender::PaperColumns {
+                            self.selected = Some(key);
+                            self.invalidate();
+                            return;
+                        }
+                        if self
+                            .last_fold_click
+                            .is_some_and(|t| t.elapsed().as_millis() < 450)
+                        {
+                            return;
+                        }
+                        self.folio_scroll = 0.0;
                         if let Err(e) = self.core.toggle_canvas_expanded(&key) {
                             self.set_status(e, true);
                         }
@@ -2295,6 +2350,29 @@ impl WinApp {
         }
         let ctrl = key_down(VK_CONTROL);
         let shift = key_down(VK_SHIFT);
+        if self.core.settings.canvas_render == CanvasRender::PaperFolio && !ctrl && !shift {
+            let folio_open = self
+                .core
+                .active_folders()
+                .ordered_children(ROOT)
+                .into_iter()
+                .any(|id| self.core.canvas_is_expanded(&id));
+            if folio_open {
+                let rows = self
+                    .core
+                    .layout
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == LayoutKind::App && n.w > 0.0 && n.h > 0.0)
+                    .count();
+                let z = self.core.camera.zoom.clamp(0.5, 1.4);
+                let max_s = super::paper_folio::folio_max_scroll(rows, z);
+                self.folio_scroll =
+                    (self.folio_scroll - delta / 120.0 * (52.0 * z * 1.5)).clamp(0.0, max_s);
+                self.invalidate();
+                return;
+            }
+        }
         self.auto_fit = false;
         let animate =
             self.core.settings.animation && self.core.settings.canvas_mode == CanvasMode::Life;
@@ -2397,100 +2475,15 @@ impl WinApp {
     /// The overflow menu. Everything that is not needed on every visit lives here, so the
     /// toolbar can stay quiet.
     fn more_menu_items(&self) -> Vec<super::menu::MenuItem> {
-        use super::menu::{MenuCommand as C, MenuItem};
-        use woodnote::settings::GroupingMode;
-        let settings = &self.core.settings;
-        let has_background = !settings.canvas_background.is_empty() || settings.canvas_wallpaper;
-        let deep_running = self.deep_rx.is_some();
-        vec![
-            MenuItem::check("柔和动效", C::ToggleAnimation, settings.animation),
-            MenuItem::check("显示系统组件", C::ToggleSystem, settings.show_system),
-            MenuItem::check("显示隐藏项", C::ToggleHidden, settings.show_hidden),
-            MenuItem::separator(),
-            MenuItem::submenu(
-                "布局",
-                vec![
-                    MenuItem::check(
-                        "居中",
-                        C::SetCanvasDirection(woodnote::settings::CanvasDirection::Center),
-                        settings.canvas_preset.direction
-                            == woodnote::settings::CanvasDirection::Center,
-                    ),
-                    MenuItem::check(
-                        "向左",
-                        C::SetCanvasDirection(woodnote::settings::CanvasDirection::Left),
-                        settings.canvas_preset.direction
-                            == woodnote::settings::CanvasDirection::Left,
-                    ),
-                    MenuItem::check(
-                        "向右",
-                        C::SetCanvasDirection(woodnote::settings::CanvasDirection::Right),
-                        settings.canvas_preset.direction
-                            == woodnote::settings::CanvasDirection::Right,
-                    ),
-                ],
-            ),
-            MenuItem::submenu(
-                "画布样式",
-                vec![
-                    MenuItem::check(
-                        "纸叶",
-                        C::SetCanvasRender(CanvasRender::Paper),
-                        settings.canvas_render == CanvasRender::Paper,
-                    ),
-                    MenuItem::check(
-                        "枝图",
-                        C::SetCanvasRender(CanvasRender::Branch),
-                        settings.canvas_render == CanvasRender::Branch,
-                    ),
-                ],
-            ),
-            MenuItem::submenu(
-                "画布背景",
-                vec![
-                    MenuItem::item("选择本地图片…", C::SelectBackground),
-                    MenuItem::check(
-                        "使用当前 Windows 桌面壁纸",
-                        C::ToggleWallpaper,
-                        settings.canvas_wallpaper,
-                    ),
-                    MenuItem::separator(),
-                    MenuItem::item("清除画布背景", C::ClearBackground).enabled_if(has_background),
-                ],
-            ),
-            MenuItem::submenu(
-                "分组方式",
-                vec![
-                    MenuItem::check(
-                        "自分类",
-                        C::SetGrouping(GroupingMode::Category),
-                        settings.grouping == GroupingMode::Category,
-                    ),
-                    MenuItem::check(
-                        "首字母",
-                        C::SetGrouping(GroupingMode::Initial),
-                        settings.grouping == GroupingMode::Initial,
-                    ),
-                ],
-            ),
-            MenuItem::item(
-                if deep_running {
-                    "停止全盘深挖"
-                } else {
-                    "全盘深挖…"
-                },
-                C::DeepScan,
-            )
-            .enabled_if(deep_running || !self.scanning),
-            MenuItem::separator(),
-            MenuItem::item("重置当前布局…", C::ResetLayout).enabled_if(self.core.manual_layout()),
-            MenuItem::separator(),
-            MenuItem::item("设置…", C::Settings).shortcut("Ctrl+,"),
-            MenuItem::item("打开数据目录", C::OpenDataDir),
-            MenuItem::item("关于木笺", C::About),
-            MenuItem::separator(),
-            MenuItem::item("退出木笺", C::Exit),
-        ]
+        let has_background =
+            !self.core.settings.canvas_background.is_empty() || self.core.settings.canvas_wallpaper;
+        build_more_menu_items(
+            &self.core.settings,
+            self.core.manual_layout(),
+            has_background,
+            self.deep_rx.is_some(),
+            self.scanning || self.deep_rx.is_some(),
+        )
     }
 
     fn context_menu_items(
@@ -2637,21 +2630,11 @@ impl WinApp {
             },
             C::SetCanvasDirection(direction) => {
                 let preset = CanvasPreset::new(direction, self.core.settings.canvas_preset.style);
-                self.apply_layout_preset(preset);
+                self.apply_layout_from_more(preset);
             }
-            C::SetCanvasRender(render) => {
-                let old = self.core.settings.canvas_render;
-                self.core.settings.canvas_render = render;
-                self.core.rebuild(true);
-                if let Err(e) = self.core.save_settings() {
-                    self.core.settings.canvas_render = old;
-                    self.core.rebuild(true);
-                    self.set_status(e, true);
-                } else {
-                    self.set_status(format!("画布样式已切换为「{}」", render.label()), false);
-                }
-                self.refit_canvas();
-                self.ensure_timer();
+            C::SetCanvasStyle(style) => {
+                let preset = CanvasPreset::new(self.core.settings.canvas_preset.direction, style);
+                self.apply_layout_from_more(preset);
             }
             C::DeepScan => {
                 if self.deep_rx.is_some() {
@@ -2663,7 +2646,9 @@ impl WinApp {
                 }
             }
             C::ResetLayout => {
-                if self.core.manual_layout() {
+                if self.core.manual_layout()
+                    && self.core.settings.canvas_render == CanvasRender::BranchTree
+                {
                     self.modal = Some(Modal::ResetLayout);
                 }
             }
@@ -3133,6 +3118,101 @@ enum LayoutKindOrRow {
     App,
 }
 
+pub(super) fn build_more_menu_items(
+    settings: &woodnote::settings::Settings,
+    manual_layout: bool,
+    has_background: bool,
+    deep_running: bool,
+    scanning_busy: bool,
+) -> Vec<super::menu::MenuItem> {
+    use super::menu::{MenuCommand as C, MenuItem};
+    use woodnote::settings::{CanvasDirection, CanvasStyle, GroupingMode};
+    vec![
+        MenuItem::check("柔和动效", C::ToggleAnimation, settings.animation),
+        MenuItem::check("显示系统组件", C::ToggleSystem, settings.show_system),
+        MenuItem::check("显示隐藏项", C::ToggleHidden, settings.show_hidden),
+        MenuItem::separator(),
+        MenuItem::submenu(
+            "布局",
+            vec![
+                MenuItem::check(
+                    "居中",
+                    C::SetCanvasDirection(CanvasDirection::Center),
+                    settings.canvas_preset.direction == CanvasDirection::Center,
+                ),
+                MenuItem::check(
+                    "向左",
+                    C::SetCanvasDirection(CanvasDirection::Left),
+                    settings.canvas_preset.direction == CanvasDirection::Left,
+                ),
+                MenuItem::check(
+                    "向右",
+                    C::SetCanvasDirection(CanvasDirection::Right),
+                    settings.canvas_preset.direction == CanvasDirection::Right,
+                ),
+                MenuItem::separator(),
+                MenuItem::check(
+                    "整齐",
+                    C::SetCanvasStyle(CanvasStyle::Tidy),
+                    settings.canvas_preset.style == CanvasStyle::Tidy,
+                ),
+                MenuItem::check(
+                    "互斥",
+                    C::SetCanvasStyle(CanvasStyle::Repel),
+                    settings.canvas_preset.style == CanvasStyle::Repel,
+                ),
+                MenuItem::separator(),
+                MenuItem::item("重置当前布局…", C::ResetLayout).enabled_if(
+                    settings.canvas_render == CanvasRender::BranchTree && manual_layout,
+                ),
+            ],
+        ),
+        MenuItem::submenu(
+            "画布背景",
+            vec![
+                MenuItem::item("选择本地图片…", C::SelectBackground),
+                MenuItem::check(
+                    "使用当前 Windows 桌面壁纸",
+                    C::ToggleWallpaper,
+                    settings.canvas_wallpaper,
+                ),
+                MenuItem::separator(),
+                MenuItem::item("清除画布背景", C::ClearBackground).enabled_if(has_background),
+            ],
+        ),
+        MenuItem::submenu(
+            "分组方式",
+            vec![
+                MenuItem::check(
+                    "自分类",
+                    C::SetGrouping(GroupingMode::Category),
+                    settings.grouping == GroupingMode::Category,
+                ),
+                MenuItem::check(
+                    "首字母",
+                    C::SetGrouping(GroupingMode::Initial),
+                    settings.grouping == GroupingMode::Initial,
+                ),
+            ],
+        ),
+        MenuItem::item(
+            if deep_running {
+                "停止全盘深挖"
+            } else {
+                "全盘深挖…"
+            },
+            C::DeepScan,
+        )
+        .enabled_if(deep_running || !scanning_busy),
+        MenuItem::separator(),
+        MenuItem::item("设置…", C::Settings).shortcut("Ctrl+,"),
+        MenuItem::item("打开数据目录", C::OpenDataDir),
+        MenuItem::item("关于木笺", C::About),
+        MenuItem::separator(),
+        MenuItem::item("退出木笺", C::Exit),
+    ]
+}
+
 fn build_context_menu(
     key: &str,
     kind: LayoutKindOrRow,
@@ -3470,5 +3550,88 @@ mod tests {
         .unwrap();
         assert_eq!(root_menu[0].label, "新建顶层文件夹");
         assert!(!root_menu.iter().any(|m| m.label == "编辑备注…"));
+    }
+    #[test]
+    fn more_menu_has_single_branch_layout_entry_and_no_style_submenu() {
+        use super::super::menu::MenuCommand as C;
+        for mode in [
+            CanvasRender::PaperFolio,
+            CanvasRender::PaperColumns,
+            CanvasRender::BranchTree,
+        ] {
+            let settings = woodnote::settings::Settings {
+                canvas_render: mode,
+                ..Default::default()
+            };
+            let items = build_more_menu_items(&settings, true, false, false, false);
+            assert!(items.iter().all(|i| i.label != "画布样式"));
+            let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+            assert!(
+                !labels.contains(&"重置当前布局…"),
+                "top-level reset duplicate"
+            );
+            let layout_item = items.iter().find(|i| i.label == "布局").unwrap();
+            let sub_labels: Vec<&str> = layout_item
+                .children
+                .iter()
+                .map(|c| c.label.as_str())
+                .collect();
+            for expected in ["居中", "向左", "向右", "整齐", "互斥", "重置当前布局…"]
+            {
+                assert!(sub_labels.contains(&expected), "missing {expected}");
+            }
+            let reset = layout_item
+                .children
+                .iter()
+                .find(|c| c.label == "重置当前布局…")
+                .unwrap();
+            assert_eq!(reset.command, Some(C::ResetLayout));
+            assert_eq!(reset.enabled, mode == CanvasRender::BranchTree);
+        }
+    }
+
+    #[test]
+    fn second_row_mode_selector_hits_match_visual_segments_without_overlap() {
+        use super::super::paper::paper_mode_switch_layout;
+        let fold_right = 158.0f32;
+        let (track, segs) = paper_mode_switch_layout(fold_right, 52.0);
+        assert!(track.right() < 800.0);
+        assert!(track.y >= 56.0);
+        let hits: Vec<super::super::HitRegion> = segs
+            .iter()
+            .map(|(mode, r)| super::super::HitRegion {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                action: super::super::Action::SelectCanvasRender(*mode),
+            })
+            .collect();
+        for i in 0..hits.len() {
+            for j in (i + 1)..hits.len() {
+                assert!(
+                    hits[i].x + hits[i].w <= hits[j].x,
+                    "selector hit rects overlap"
+                );
+            }
+        }
+        for (i, (mode, r)) in segs.iter().enumerate() {
+            let cx = r.x + r.w * 0.5;
+            let cy = r.y + r.h * 0.5;
+            let matched: Vec<_> = hits.iter().filter(|h| h.contains(cx, cy)).collect();
+            assert_eq!(
+                matched.len(),
+                1,
+                "segment centre must hit exactly one control"
+            );
+            assert_eq!(
+                matched[0].action,
+                super::super::Action::SelectCanvasRender(*mode)
+            );
+            assert!((matched[0].x - r.x).abs() < 0.01 && i < 3);
+        }
+        assert_eq!(segs[0].0, woodnote::settings::CanvasRender::PaperFolio);
+        assert_eq!(segs[1].0, woodnote::settings::CanvasRender::PaperColumns);
+        assert_eq!(segs[2].0, woodnote::settings::CanvasRender::BranchTree);
     }
 }

@@ -5,7 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, IsZoomed, MoveWindow, ShowWindow, SW_HIDE, SW_SHOW,
 };
 use woodnote::model::ItemKind;
-use woodnote::settings::{CanvasDirection, CanvasMode, CanvasStyle, ViewMode};
+use woodnote::settings::{CanvasDirection, CanvasMode, CanvasRender, CanvasStyle, ViewMode};
 use woodnote::ui::display_font::Display;
 use woodnote::ui::layout::LayoutKind;
 use woodnote::ui::outline::RowKind;
@@ -123,6 +123,23 @@ pub(super) fn paper_fill(g: &mut GdiPlus, x: f32, y: f32, w: f32, h: f32, r: f32
         (w - inset * 2.0).max(1.0),
         (h - inset * 2.0).max(1.0),
     );
+}
+
+pub(super) fn paper_mode_switch_layout(
+    fold_track_right: f32,
+    seg_w: f32,
+) -> (Rect, [(CanvasRender, Rect); 3]) {
+    let track = Rect::new(fold_track_right + 14.0, 70.0, seg_w * 3.0 + 6.6, 28.0);
+    let modes = [
+        CanvasRender::PaperFolio,
+        CanvasRender::PaperColumns,
+        CanvasRender::BranchTree,
+    ];
+    let make = |i: usize| {
+        let hit = Rect::new(track.x + 3.3 + i as f32 * seg_w, 70.0, seg_w, 28.0);
+        (modes[i], hit)
+    };
+    (track, [make(0), make(1), make(2)])
 }
 
 fn clip_halfplane(
@@ -608,33 +625,12 @@ impl WinApp {
         self.toolbar_hits = hits;
     }
 
-    pub(super) fn layout_pill_label(preset: woodnote::settings::CanvasPreset) -> &'static str {
-        let dir = match preset.direction {
-            CanvasDirection::Center => "居中",
-            CanvasDirection::Left => "向左",
-            CanvasDirection::Right => "向右",
-        };
-        let style = match preset.style {
-            CanvasStyle::Tidy => "整齐",
-            CanvasStyle::Repel => "互斥",
-        };
-        match (dir, style) {
-            ("居中", "整齐") => "居中 · 整齐",
-            ("居中", "互斥") => "居中 · 互斥",
-            ("向左", "整齐") => "向左 · 整齐",
-            ("向左", "互斥") => "向左 · 互斥",
-            ("向右", "整齐") => "向右 · 整齐",
-            _ => "向右 · 互斥",
-        }
-    }
-
     pub(super) fn draw_canvas_controls_v2(&mut self, _w: f32) {
         if !self.canvas_controls_visible() {
             return;
         }
         let g = &mut self.gdip;
         let all_open = self.core.canvas_all_expanded();
-        let preset = self.core.settings.canvas_preset;
         let mut hits = Vec::new();
         let life_w = g.measure_text("合枝", 12.0, true) + 28.0;
         let open_w = g.measure_text("开枝", 12.0, true) + 28.0;
@@ -696,80 +692,71 @@ impl WinApp {
         }
         self.branch_slider_rect = (track.x, track.y, track.w, track.h);
 
-        let label_w = g.measure_text("布局", 12.0, false);
-        let lx = track.right() + 14.0;
-        g.draw_text_aligned(
-            lx,
-            track.y,
-            label_w + 2.0,
-            track.h,
-            "布局",
-            12.0,
-            WARM.ink_3,
-            255,
-            false,
-            0,
-        );
-        let short = Self::layout_pill_label(preset);
-        let text_w = g.measure_text(short, 12.0, true);
-        let button = Rect::new(lx + label_w + 8.0, track.y, text_w + 57.0 + 2.6, track.h);
+        let seg_w = ["纸叶", "纸列", "枝图"]
+            .into_iter()
+            .map(|label| g.measure_text(label, 12.0, true))
+            .fold(0.0f32, f32::max)
+            + 28.0;
+        let (mode_track, segs) = paper_mode_switch_layout(track.right(), seg_w);
         hard_shadow(
             g,
-            button.x,
-            button.y,
-            button.w,
-            button.h,
+            mode_track.x,
+            mode_track.y,
+            mode_track.w,
+            mode_track.h,
             14.0,
             2.0,
             2.0,
             SEAL.argb(41),
         );
-        g.fill_round_rect(button.x, button.y, button.w, button.h, 14.0, PAPER.opaque());
+        g.fill_round_rect(
+            mode_track.x,
+            mode_track.y,
+            mode_track.w,
+            mode_track.h,
+            14.0,
+            PAPER.opaque(),
+        );
         g.draw_paper_grain(
-            button.x + 5.0,
-            button.y + 5.0,
-            button.w - 10.0,
-            button.h - 10.0,
+            mode_track.x + 5.0,
+            mode_track.y + 5.0,
+            mode_track.w - 10.0,
+            mode_track.h - 10.0,
         );
         g.stroke_round_rect(
-            button.x + 0.65,
-            button.y + 0.65,
-            button.w - 1.3,
-            button.h - 1.3,
+            mode_track.x + 0.65,
+            mode_track.y + 0.65,
+            mode_track.w - 1.3,
+            mode_track.h - 1.3,
             13.35,
             SEAL.opaque(),
             1.3,
         );
-        let cx = button.x + 12.0 + 3.5;
-        let cy = button.y + button.h * 0.5;
-        g.fill_ellipse(cx - 4.5, cy - 4.5, 9.0, 9.0, SEAL.argb(56));
-        g.fill_ellipse(cx - 3.5, cy - 3.5, 7.0, 7.0, WARM.branch(1).opaque());
-        g.draw_text_aligned(
-            button.x + 27.0,
-            button.y,
-            text_w + 2.0,
-            button.h,
-            short,
-            12.0,
-            INK,
-            255,
-            true,
-            0,
-        );
-        let ax = button.x + button.w - 12.0 - 5.0;
-        g.draw_polyline(
-            &[(ax - 3.0, cy - 1.4), (ax, cy + 1.6), (ax + 3.0, cy - 1.4)],
-            INK.argb(255),
-            1.4,
-        );
-        self.layout_button_rect = (button.x, button.y, button.w, button.h);
-        hits.push(HitRegion {
-            x: button.x,
-            y: button.y,
-            w: button.w,
-            h: button.h,
-            action: Action::ToggleLayoutMenu,
-        });
+        for (mode, hit) in segs {
+            let lit = self.core.settings.canvas_render == mode;
+            if lit {
+                g.fill_round_rect(hit.x, hit.y + 2.7, hit.w, 22.6, 11.3, INK.opaque());
+            }
+            g.draw_text_aligned(
+                hit.x,
+                hit.y + 2.7,
+                hit.w,
+                22.6,
+                mode.label(),
+                12.0,
+                if lit { PAPER } else { WARM.ink_3 },
+                255,
+                true,
+                1,
+            );
+            hits.push(HitRegion {
+                x: hit.x,
+                y: hit.y,
+                w: hit.w,
+                h: hit.h,
+                action: Action::SelectCanvasRender(mode),
+            });
+        }
         self.toolbar_hits.extend(hits);
     }
 
@@ -793,7 +780,10 @@ impl WinApp {
         };
         let r = if matches!(
             action,
-            Action::GatherBranches | Action::ExpandBranches | Action::ToggleLayoutMenu
+            Action::GatherBranches
+                | Action::ExpandBranches
+                | Action::ToggleLayoutMenu
+                | Action::SelectCanvasRender(_)
         ) {
             13.0
         } else {
@@ -1374,11 +1364,19 @@ impl WinApp {
 
     // ---------------------------------------------------------------- living overview & fan
     pub(super) fn draw_canvas_v2(&mut self, w: f32, h: f32, use_plates: bool) {
-        if woodnote::ui::presentation::dense_active(&self.core.layout) {
-            self.draw_dense_canvas_v2(w, h, use_plates);
+        let render = self.core.settings.canvas_render;
+        if render == CanvasRender::PaperColumns {
+            self.draw_columns_canvas_v2(w, h, use_plates);
             return;
         }
-        if woodnote::ui::presentation::folio_active(&self.core.layout) {
+        if render == CanvasRender::PaperFolio
+            && self
+                .core
+                .active_folders()
+                .ordered_children(woodnote::folders::ROOT)
+                .into_iter()
+                .any(|id| self.core.canvas_is_expanded(&id))
+        {
             super::paper_folio::draw(self, w, h, use_plates);
             return;
         }
@@ -1405,7 +1403,7 @@ impl WinApp {
                 && d.active
                 && self.core.settings.canvas_mode == CanvasMode::Life
         });
-        let full_overview = woodnote::ui::presentation::active(&self.core.layout);
+        let full_overview = false;
         let overview = full_overview && !jelly_active && !canvas_dragging;
         let selected_key = self.selected.clone();
         let root_world = self
@@ -1735,7 +1733,7 @@ impl WinApp {
                             2.2,
                         );
                     }
-                    if uses_large_root_seal(n.w, n.h) {
+                    if render == CanvasRender::PaperFolio || uses_large_root_seal(n.w, n.h) {
                         g.draw_display_text(
                             sx + 22.0 * z,
                             sy + 21.0 * z,
@@ -2513,7 +2511,7 @@ impl WinApp {
         }
     }
 
-    fn draw_dense_canvas_v2(&mut self, w: f32, h: f32, _use_plates: bool) {
+    fn draw_columns_canvas_v2(&mut self, w: f32, h: f32, _use_plates: bool) {
         use woodnote::ui::presentation as pres;
         let camx = self.core.camera.x;
         let camy = self.core.camera.y;
@@ -2878,6 +2876,19 @@ impl WinApp {
                 255,
                 2,
             );
+            if self.drag.as_ref().and_then(|d| d.target.as_deref()) == Some(col.key.as_str()) {
+                let ok = self.drag.as_ref().is_none_or(|d| d.target_valid);
+                let dc = if ok { CINNABAR } else { WARM.rouge };
+                g.draw_dashed_round_rect(
+                    cx - 3.0,
+                    cy - 3.0,
+                    cw + 6.0,
+                    34.0 * z,
+                    6.0,
+                    dc.opaque(),
+                    2.0 * z,
+                );
+            }
             self.folder_labels.insert(
                 col.key.clone(),
                 super::LabelLayout {

@@ -10,35 +10,38 @@ pub enum ViewMode {
     Canvas,
 }
 
-/// How a centred canvas is presented. `Paper` is the default folio/ledger treatment
-/// commissioned from the mocks; `Branch` keeps the elastic fan that predates it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Explicit canvas presentation mode chosen by the user; never inferred from node coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CanvasRender {
     #[default]
-    Paper,
-    Branch,
+    PaperFolio,
+    PaperColumns,
+    BranchTree,
 }
 
 impl CanvasRender {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Paper => "paper",
-            Self::Branch => "branch",
+            Self::PaperFolio => "paper_folio",
+            Self::PaperColumns => "paper_columns",
+            Self::BranchTree => "branch_tree",
         }
     }
 
     pub fn parse(value: &str) -> Self {
-        if value.trim() == "branch" {
-            Self::Branch
-        } else {
-            Self::Paper
+        match value.trim() {
+            "paper" | "paper_folio" => Self::PaperFolio,
+            "paper_columns" => Self::PaperColumns,
+            "branch" | "branch_tree" => Self::BranchTree,
+            _ => Self::PaperFolio,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Paper => "纸叶",
-            Self::Branch => "枝图",
+            Self::PaperFolio => "纸叶",
+            Self::PaperColumns => "纸列",
+            Self::BranchTree => "枝图",
         }
     }
 }
@@ -247,7 +250,7 @@ impl Default for Settings {
             view: ViewMode::Outline,
             canvas_mode: CanvasMode::Life,
             canvas_preset: CanvasPreset::new(CanvasDirection::Center, CanvasStyle::Repel),
-            canvas_render: CanvasRender::Paper,
+            canvas_render: CanvasRender::PaperFolio,
             grouping: GroupingMode::Category,
             animation: true,
             show_system: false,
@@ -439,16 +442,34 @@ mod tests {
     }
 
     #[test]
-    fn canvas_render_defaults_to_paper_and_remembers_branch_choice() {
-        assert_eq!(Settings::default().canvas_render, CanvasRender::Paper);
-        let s = Settings {
-            canvas_render: CanvasRender::Branch,
-            ..Settings::default()
-        };
-        let back = Settings::from_rows(&s.rows()).unwrap();
-        assert_eq!(back.canvas_render, CanvasRender::Branch);
+    fn canvas_render_defaults_to_paper_folio_migrates_legacy_and_persists_all_three() {
+        assert_eq!(Settings::default().canvas_render, CanvasRender::PaperFolio);
+        for mode in [
+            CanvasRender::PaperFolio,
+            CanvasRender::PaperColumns,
+            CanvasRender::BranchTree,
+        ] {
+            let s = Settings {
+                canvas_render: mode,
+                ..Settings::default()
+            };
+            let back = Settings::from_rows(&s.rows()).unwrap();
+            assert_eq!(back.canvas_render, mode);
+        }
+        for (legacy_val, expected) in [
+            ("paper", CanvasRender::PaperFolio),
+            ("branch", CanvasRender::BranchTree),
+            ("paper_columns", CanvasRender::PaperColumns),
+            ("branch_tree", CanvasRender::BranchTree),
+        ] {
+            let rows = vec![
+                vec!["key".into(), "value".into()],
+                vec!["canvas_render".into(), legacy_val.into()],
+            ];
+            assert_eq!(Settings::from_rows(&rows).unwrap().canvas_render, expected);
+        }
         let legacy = Settings::from_rows(&[vec!["key".into(), "value".into()]]).unwrap();
-        assert_eq!(legacy.canvas_render, CanvasRender::Paper);
+        assert_eq!(legacy.canvas_render, CanvasRender::PaperFolio);
     }
 
     #[test]
