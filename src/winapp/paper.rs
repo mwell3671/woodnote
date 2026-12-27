@@ -81,6 +81,10 @@ pub(super) fn draw_kicker_text(
     }
 }
 
+pub(super) fn uses_large_root_seal(nw: f32, nh: f32, z: f32) -> bool {
+    nw * z >= 196.0 && nh * z >= 170.0
+}
+
 pub(super) fn rect_visible_in_viewport(
     x: f32,
     y: f32,
@@ -1731,7 +1735,7 @@ impl WinApp {
                             2.2,
                         );
                     }
-                    if full_overview {
+                    if uses_large_root_seal(n.w, n.h, z) {
                         g.draw_display_text(
                             sx + 22.0 * z,
                             sy + 21.0 * z,

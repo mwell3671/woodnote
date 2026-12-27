@@ -328,6 +328,14 @@ mod tests {
     }
 
     #[test]
+    fn root_seal_tier_matches_card_size_for_overview_and_fan() {
+        use super::super::paper::uses_large_root_seal;
+        assert!(uses_large_root_seal(204.0, 182.0, 1.0));
+        assert!(!uses_large_root_seal(184.0, 72.0, 1.0));
+        assert!(!uses_large_root_seal(160.0, 110.0, 1.0));
+    }
+
+    #[test]
     fn dense_viewport_culling_respects_toolbar_and_status_bounds() {
         use super::super::paper::rect_visible_in_viewport;
         assert!(rect_visible_in_viewport(
