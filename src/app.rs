@@ -10,7 +10,8 @@ use crate::settings::{
     is_managed_canvas_background, CanvasDirection, CanvasMode, CanvasPreset, CanvasRender,
     CanvasStyle, GroupingMode, Settings, ViewMode, AUTO_CLASSIFY_REV,
 };
-use crate::ui::layout::{compute_layout_with_options, manual_layout_nodes_with_options, Layout};
+use crate::ui::branch::compute_branch_layout;
+use crate::ui::layout::{compute_layout_with_options, manual_layout_from_auto, Layout};
 use crate::ui::outline::{build_outline, OutlineRow};
 use crate::ui::physics::{CameraSpring, Jelly};
 use crate::view::{build_view, ViewData, ViewOptions};
@@ -330,25 +331,18 @@ impl App {
             let catalog = self.group_catalog.as_ref().unwrap_or(&self.catalog);
             let folders = self.group_folders.as_ref().unwrap_or(&self.folders);
             if render == CanvasRender::BranchTree {
+                let auto = compute_branch_layout(
+                    catalog,
+                    folders,
+                    &self.view,
+                    &self.canvas_collapsed,
+                    self.settings.canvas_preset,
+                    &self.sizes,
+                );
                 if !initial && self.manual_layout() {
-                    manual_layout_nodes_with_options(
-                        catalog,
-                        folders,
-                        &self.view,
-                        &self.manual.coords,
-                        &self.canvas_collapsed,
-                        self.settings.canvas_preset,
-                        &self.sizes,
-                    )
+                    manual_layout_from_auto(auto, &self.manual.coords, true)
                 } else {
-                    compute_layout_with_options(
-                        catalog,
-                        folders,
-                        &self.view,
-                        &self.canvas_collapsed,
-                        self.settings.canvas_preset,
-                        &self.sizes,
-                    )
+                    auto
                 }
             } else {
                 // Paper modes never read manual snapshots and never depend on direction/style.
@@ -424,7 +418,9 @@ impl App {
             self.settings.view == ViewMode::Canvas && self.settings.canvas_mode == CanvasMode::Life;
         if life_canvas {
             let animate = keep_motion && self.settings.animation;
+            let branch = self.settings.canvas_render == CanvasRender::BranchTree;
             match self.jelly.as_mut() {
+                Some(j) if animate && branch => j.sync_layout_branch(&self.layout, true),
                 Some(j) if animate => j.sync_layout(&self.layout, true),
                 Some(j) => {
                     j.sync_layout(&self.layout, false);

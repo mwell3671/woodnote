@@ -1,3 +1,4 @@
+pub mod branch;
 pub mod display_font;
 mod fan;
 pub mod layout;

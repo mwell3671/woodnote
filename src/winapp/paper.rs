@@ -1668,8 +1668,9 @@ impl WinApp {
                 // Once a centred map opens into the live fan, the colour-bin packing routes can
                 // curl far outside the actual subtree. Draw resting links as clean elastic
                 // chords; while dragging, the particle chain still drives the line.
-                let skip_center_route =
-                    self.core.settings.canvas_preset.direction == CanvasDirection::Center;
+                let skip_center_route = self.core.settings.canvas_preset.direction
+                    == CanvasDirection::Center
+                    && self.core.settings.canvas_render != CanvasRender::BranchTree;
                 let routed_static = !e.route.is_empty()
                     && !skip_center_route
                     && dragging.is_none()

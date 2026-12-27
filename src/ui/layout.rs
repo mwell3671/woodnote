@@ -250,6 +250,21 @@ pub fn manual_layout_nodes_with_options(
     sizes: &NodeSizes,
 ) -> Layout {
     let auto = compute_layout_with_options(catalog, tree, view, collapsed, preset, sizes);
+    manual_layout_from_auto(auto, coords, false)
+}
+
+/// Resolve a manual snapshot over an already chosen automatic layout. Missing children keep
+/// their automatic offset from the parent but start beside its actual hand-placed position.
+pub fn manual_layout_from_auto(
+    auto: Layout,
+    coords: &HashMap<String, (f32, f32)>,
+    follow_anchor: bool,
+) -> Layout {
+    let auto_positions: HashMap<&str, (f32, f32)> = auto
+        .nodes
+        .iter()
+        .map(|n| (n.key.as_str(), (n.x, n.y)))
+        .collect();
     let mut out = Layout {
         min_x: f32::INFINITY,
         min_y: f32::INFINITY,
@@ -301,6 +316,13 @@ pub fn manual_layout_nodes_with_options(
         let n = &auto.nodes[i];
         let margin = 10.0f32;
         let mut chosen = (n.x, n.y);
+        if follow_anchor {
+            if let Some((ax, ay)) = n.parent.as_deref().and_then(|pk| placed_pos.get(pk)) {
+                if let Some(&(px, py)) = n.parent.as_deref().and_then(|pk| auto_positions.get(pk)) {
+                    chosen = (n.x - px + ax, n.y - py + ay);
+                }
+            }
+        }
         if overlaps_any(&placed_rects, chosen.0, chosen.1, n.w, n.h, margin) {
             let origin = n
                 .parent

@@ -838,6 +838,14 @@ impl WinApp {
         if self.core.settings.canvas_render != woodnote::settings::CanvasRender::BranchTree {
             return woodnote::ui::presentation::camera(self.client_w as f32, self.client_h as f32);
         }
+        if self.core.settings.canvas_preset.direction == woodnote::settings::CanvasDirection::Center
+        {
+            return woodnote::ui::branch::overview_camera(
+                &self.core.layout,
+                self.client_w as f32,
+                self.client_h as f32,
+            );
+        }
         let l = &self.core.layout;
         let bw = (l.max_x - l.min_x).max(1.0);
         let bh = (l.max_y - l.min_y).max(1.0);

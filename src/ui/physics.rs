@@ -27,6 +27,10 @@ const EDGE_K: f32 = 96.0;
 const EDGE_C: f32 = 10.8;
 pub const EDGE_PARTICLES: usize = 8;
 const MAX_STEP: f32 = 1.0 / 120.0;
+const BRANCH_SPRING_K: f32 = 3600.0;
+const BRANCH_SPRING_C: f32 = 86.0;
+const BRANCH_START_GAP: f32 = 8.0;
+const BRANCH_OVERSHOOT: f32 = 6.0;
 
 #[derive(Clone, Debug)]
 pub struct NodeSpring {
@@ -41,6 +45,13 @@ pub struct NodeSpring {
     pub spawn_delay: f32,
     /// True only during the lively pop-out phase after birth.
     pub sprouting: bool,
+    pub branch_anim: bool,
+    branch_start: Vec2,
+    branch_dir: Vec2,
+    branch_len: f32,
+    branch_s: f32,
+    branch_v: f32,
+    branch_elapsed: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +80,8 @@ pub struct Jelly {
     drag_target: Vec2,
     drag_axis: Option<Vec2>,
     drag_segment_origins: HashMap<String, Vec2>,
+    branch_queue: Vec<String>,
+    branch_active: Option<String>,
     active: bool,
 }
 
@@ -183,6 +196,8 @@ impl Jelly {
             drag_target: Vec2::default(),
             drag_axis: None,
             drag_segment_origins: HashMap::new(),
+            branch_queue: Vec::new(),
+            branch_active: None,
             active: false,
         };
         j.sync_layout(layout, false);
@@ -193,6 +208,22 @@ impl Jelly {
     /// Update targets and topology after a layout recalculation. Existing nodes keep their
     /// visual position and velocity so drops, reflows and expansions spring into place.
     pub fn sync_layout(&mut self, layout: &Layout, keep_motion: bool) {
+        self.sync_layout_mode(layout, keep_motion, false);
+    }
+
+    /// BranchTree expansion uses a collision-free local entrance queue instead of free flight.
+    pub fn sync_layout_branch(&mut self, layout: &Layout, keep_motion: bool) {
+        self.sync_layout_mode(layout, keep_motion, true);
+    }
+
+    fn sync_layout_mode(&mut self, layout: &Layout, keep_motion: bool, branch_sprouts: bool) {
+        self.branch_queue.clear();
+        self.branch_active = None;
+        for n in self.nodes.values_mut().filter(|n| n.branch_anim) {
+            n.branch_anim = false;
+            n.pos = n.target;
+            n.vel = Vec2::default();
+        }
         let mut new_nodes: HashMap<String, NodeSpring> = HashMap::new();
         let mut changed = self.nodes.len() != layout.nodes.len();
         let new_count = layout
@@ -200,6 +231,7 @@ impl Jelly {
             .iter()
             .filter(|n| !self.nodes.contains_key(&n.key))
             .count();
+        let snap_existing = branch_sprouts && keep_motion && new_count > 0;
         let window = (SPROUT_WINDOW + (new_count as f32 - 3.0).max(0.0) * 0.0005).min(0.85);
         let stagger = if new_count <= 1 {
             0.0
@@ -270,11 +302,12 @@ impl Jelly {
                 m.kind = n.kind;
                 m.w = n.w;
                 m.h = n.h;
-                if !keep_motion {
+                if !keep_motion || snap_existing {
                     m.pos = target;
                     m.vel = Vec2::default();
                     m.spawn_delay = 0.0;
                     m.sprouting = false;
+                    m.branch_anim = false;
                 }
                 new_nodes.insert(n.key.clone(), m);
             } else {
@@ -282,7 +315,23 @@ impl Jelly {
                 // A newly revealed child is born at its parent's current centre. When a whole
                 // subtree is revealed, newly built parents already sit at the same origin, so
                 // descendants emerge from the same focal folder. Pending nodes are invisible.
-                let birth = if keep_motion {
+                let parent_target = n.parent.as_deref().and_then(|pk| layout.node(pk));
+                let branch = keep_motion && branch_sprouts && parent_target.is_some();
+                let birth = if branch {
+                    let parent = parent_target.unwrap();
+                    let right = n.x + n.w * 0.5 > parent.x + parent.w * 0.5;
+                    if right {
+                        Vec2::new(
+                            parent.x + parent.w + BRANCH_START_GAP,
+                            parent.y + (parent.h - n.h) * 0.5,
+                        )
+                    } else {
+                        Vec2::new(
+                            parent.x - BRANCH_START_GAP - n.w,
+                            parent.y + (parent.h - n.h) * 0.5,
+                        )
+                    }
+                } else if keep_motion {
                     n.parent
                         .as_ref()
                         .and_then(|pk| new_nodes.get(pk))
@@ -296,7 +345,14 @@ impl Jelly {
                 } else {
                     target
                 };
-                let delay = if keep_motion {
+                let delta = Vec2::new(target.x - birth.x, target.y - birth.y);
+                let len = delta.x.hypot(delta.y);
+                let dir = if len > 0.001 {
+                    Vec2::new(delta.x / len, delta.y / len)
+                } else {
+                    Vec2::default()
+                };
+                let delay = if keep_motion && !branch {
                     delay_of.get(n.key.as_str()).copied().unwrap_or(0.0)
                 } else {
                     0.0
@@ -312,7 +368,14 @@ impl Jelly {
                         w: n.w,
                         h: n.h,
                         spawn_delay: delay,
-                        sprouting: keep_motion,
+                        sprouting: keep_motion && !branch,
+                        branch_anim: branch,
+                        branch_start: birth,
+                        branch_dir: dir,
+                        branch_len: len,
+                        branch_s: 0.0,
+                        branch_v: 0.0,
+                        branch_elapsed: 0.0,
                     },
                 );
             }
@@ -333,6 +396,16 @@ impl Jelly {
                 if old.route != e.route {
                     old.route = e.route.clone();
                     old.active = true;
+                }
+                if snap_existing {
+                    if let (Some(a), Some(b)) = (self.nodes.get(&e.from), self.nodes.get(&e.to)) {
+                        for (k, point) in old.points.iter_mut().enumerate() {
+                            let t = (k + 1) as f32 / (EDGE_PARTICLES + 1) as f32;
+                            *point = baseline_between_nodes(a, b, t);
+                        }
+                        old.vels.fill(Vec2::default());
+                        old.active = false;
+                    }
                 }
                 self.edges.push(old);
             } else {
@@ -368,13 +441,51 @@ impl Jelly {
             self.drag_links.clear();
         }
         self.drag_group.retain(|k| self.nodes.contains_key(k));
+        if branch_sprouts && keep_motion {
+            let mut order: Vec<(String, usize, String, f32, f32)> = Vec::new();
+            for (key, n) in &self.nodes {
+                if !n.branch_anim {
+                    continue;
+                }
+                let Some(node) = layout.node(key) else {
+                    continue;
+                };
+                let parent = node.parent.as_deref().and_then(|pk| layout.node(pk));
+                let (outward, vertical) = parent.map_or((0.0, 0.0), |p| {
+                    (
+                        (node.center().0 - p.center().0).abs(),
+                        (node.center().1 - p.center().1).abs(),
+                    )
+                });
+                order.push((
+                    key.clone(),
+                    n.depth,
+                    node.parent.clone().unwrap_or_default(),
+                    outward,
+                    vertical,
+                ));
+            }
+            order.sort_by(|a, b| {
+                a.1.cmp(&b.1)
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| b.3.total_cmp(&a.3))
+                    .then_with(|| b.4.total_cmp(&a.4))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            self.branch_queue = order.into_iter().map(|entry| entry.0).collect();
+            if !self.branch_queue.is_empty() {
+                self.active = true;
+            }
+        }
         if keep_motion && changed {
             // Reflow after search/collapse/refresh/insert may arrive while the previous spring
             // motion has already settled. Wake the integrator so nodes actually travel to their
             // new targets instead of freezing at stale coordinates.
             self.active = true;
-            for e in &mut self.edges {
-                e.active = true;
+            if !snap_existing {
+                for e in &mut self.edges {
+                    e.active = true;
+                }
             }
         }
     }
@@ -385,12 +496,17 @@ impl Jelly {
         self.drag_group.clear();
         self.drag_origins.clear();
         self.drag_links.clear();
+        self.branch_queue.clear();
+        self.branch_active = None;
         for n in &layout.nodes {
             if let Some(s) = self.nodes.get_mut(&n.key) {
                 s.pos = Vec2::new(n.x, n.y);
                 s.vel = Vec2::default();
                 s.spawn_delay = 0.0;
                 s.sprouting = false;
+                s.branch_anim = false;
+                s.branch_s = s.branch_len;
+                s.branch_v = 0.0;
             }
         }
         for (i, e) in self.edges.iter_mut().enumerate() {
@@ -517,12 +633,15 @@ impl Jelly {
         self.nodes
             .get(key)
             .filter(|n| n.spawn_delay <= 0.0)
+            .filter(|n| !n.branch_anim || self.branch_active.as_deref() == Some(key))
             .map(|n| n.pos)
     }
 
     /// Pending-to-emerge nodes are neither painted nor hit-testable.
     pub fn node_visible(&self, key: &str) -> bool {
-        self.nodes.get(key).is_some_and(|n| n.spawn_delay <= 0.0)
+        self.nodes.get(key).is_some_and(|n| {
+            n.spawn_delay <= 0.0 && (!n.branch_anim || self.branch_active.as_deref() == Some(key))
+        })
     }
 
     /// Fill `out` with edge `i` points without allocating a fresh vector per frame.
@@ -537,7 +656,7 @@ impl Jelly {
         let Some(b) = self.nodes.get(&e.to) else {
             return;
         };
-        if a.spawn_delay > 0.0 || b.spawn_delay > 0.0 {
+        if !self.node_visible(&e.from) || !self.node_visible(&e.to) {
             return;
         }
         if !e.route.is_empty() && self.drag_key.is_none() && !self.active {
@@ -589,7 +708,8 @@ impl Jelly {
     }
 
     fn still(&self) -> bool {
-        if self.drag_key.is_some() {
+        if self.drag_key.is_some() || !self.branch_queue.is_empty() || self.branch_active.is_some()
+        {
             return false;
         }
         for n in self.nodes.values() {
@@ -627,6 +747,9 @@ impl Jelly {
         let h = dt / substeps as f32;
         let drag_c = 2.0 * NODE_K.sqrt();
         let drag_axis = self.drag_axis;
+        if self.branch_active.is_none() && !self.branch_queue.is_empty() {
+            self.branch_active = Some(self.branch_queue.remove(0));
+        }
         for _ in 0..substeps {
             // Dragged descendants are critically damped followers of their parent's current
             // position plus the captured rest offset. Each depth is integrated in order and
@@ -674,10 +797,54 @@ impl Jelly {
                     }
                 }
             }
+            // BranchTree deals one card at a time along a short local segment. Only the active
+            // card is visible; its scalar spring may overshoot by at most six logical pixels,
+            // which is less than the reserved clearance to every already-placed neighbour.
+            let mut branch_finished = false;
+            if let Some(active) = self.branch_active.clone() {
+                if let Some(n) = self.nodes.get_mut(&active) {
+                    if n.branch_anim {
+                        n.branch_elapsed += h;
+                        let accel = (n.branch_len - n.branch_s) * BRANCH_SPRING_K
+                            - n.branch_v * BRANCH_SPRING_C;
+                        n.branch_v += accel * h;
+                        n.branch_s += n.branch_v * h;
+                        let limit = n.branch_len + BRANCH_OVERSHOOT;
+                        if n.branch_s > limit {
+                            n.branch_s = limit;
+                            if n.branch_v > 0.0 {
+                                n.branch_v = 0.0;
+                            }
+                        }
+                        n.pos = Vec2::new(
+                            n.branch_start.x + n.branch_dir.x * n.branch_s,
+                            n.branch_start.y + n.branch_dir.y * n.branch_s,
+                        );
+                        if n.branch_elapsed >= 0.04
+                            && ((n.branch_s - n.branch_len).abs() < 0.25 && n.branch_v.abs() < 1.5
+                                || n.branch_elapsed > 0.7)
+                        {
+                            n.pos = n.target;
+                            n.branch_anim = false;
+                            branch_finished = true;
+                        }
+                    } else {
+                        branch_finished = true;
+                    }
+                } else {
+                    branch_finished = true;
+                }
+            }
+            if branch_finished {
+                self.branch_active = None;
+            }
             // Free nodes spring to their rest targets. The dragged folder under the pointer
             // stays at its direct-manipulation position until release.
             let held_anchor = self.drag_key.as_deref();
             for (key, n) in self.nodes.iter_mut() {
+                if n.branch_anim {
+                    continue;
+                }
                 if n.spawn_delay > 0.0 {
                     // Waiting behind the parent: stays hidden until its turn to pop out.
                     n.spawn_delay = (n.spawn_delay - h).max(0.0);
@@ -783,9 +950,12 @@ impl Jelly {
     /// Layout changes keep every card's current position/velocity, then briefly use the lively
     /// under-damped spring so branches visibly swing through the new direction and settle.
     pub fn bounce_all(&mut self) {
+        self.branch_queue.clear();
+        self.branch_active = None;
         for node in self.nodes.values_mut() {
             node.spawn_delay = 0.0;
             node.sprouting = true;
+            node.branch_anim = false;
         }
         for e in &mut self.edges {
             e.active = true;
@@ -1928,6 +2098,106 @@ mod tests {
                 }
             }
             assert!(!j.is_active(), "dt={dt}: did not settle");
+        }
+    }
+
+    fn branch_games_layout(expanded: bool) -> Layout {
+        let tree = FolderTree::default_tree();
+        let mut c = Catalog::new();
+        for i in 0..27 {
+            c.insert_or_replace(AppItem {
+                id: format!("g{i:02}"),
+                kind: ItemKind::Exe,
+                name: format!("Game {i:02}"),
+                folder_id: "cat06".into(),
+                target: format!(r"C:\games\g{i:02}.exe"),
+                args: String::new(),
+                notes: String::new(),
+                hidden: false,
+                pinned: true,
+                folder_locked: false,
+                status: "normal".into(),
+                version: String::new(),
+                publisher: String::new(),
+                source: "test".into(),
+            });
+        }
+        let v = build_view(&c, &tree, &ViewOptions::default());
+        let collapsed = if expanded {
+            std::collections::HashSet::new()
+        } else {
+            tree.folders
+                .iter()
+                .filter(|f| !f.id.is_empty())
+                .map(|f| f.id.clone())
+                .collect()
+        };
+        crate::ui::branch::compute_branch_layout(
+            &c,
+            &tree,
+            &v,
+            &collapsed,
+            crate::settings::CanvasPreset::new(
+                crate::settings::CanvasDirection::Center,
+                crate::settings::CanvasStyle::Repel,
+            ),
+            &crate::layout::NodeSizes::default(),
+        )
+    }
+
+    #[test]
+    fn branch_tree_entrance_queue_never_overlaps_any_visible_pair_on_any_frame() {
+        let old = branch_games_layout(false);
+        let expanded = branch_games_layout(true);
+        let mut j = Jelly::new(&old);
+        j.sync_layout_branch(&expanded, true);
+        assert!(j.is_active());
+        assert_eq!(
+            j.branch_queue.len() + usize::from(j.branch_active.is_some()),
+            27
+        );
+        let mut visible_max = 0usize;
+        for frame in 0..4000 {
+            j.step(1.0 / 240.0);
+            let visible: Vec<(&String, crate::ui::physics::Vec2)> = expanded
+                .nodes
+                .iter()
+                .filter_map(|n| j.node_pos(&n.key).map(|p| (&n.key, p)))
+                .collect();
+            visible_max = visible_max.max(visible.len());
+            for (i, (ka, pa)) in visible.iter().enumerate() {
+                let a = expanded.node(ka).unwrap();
+                for (kb, pb) in visible.iter().skip(i + 1) {
+                    let b = expanded.node(kb).unwrap();
+                    let overlap = pa.x < pb.x + b.w - 0.001
+                        && pa.x + a.w > pb.x + 0.001
+                        && pa.y < pb.y + b.h - 0.001
+                        && pa.y + a.h > pb.y + 0.001;
+                    assert!(
+                        !overlap,
+                        "frame {frame}: {} overlaps {} at ({}, {}) / ({}, {})",
+                        ka, kb, pa.x, pa.y, pb.x, pb.y
+                    );
+                }
+            }
+            if !j.is_active() {
+                break;
+            }
+        }
+        assert!(!j.is_active(), "branch entrance queue did not settle");
+        assert!(visible_max >= 15);
+        for n in &expanded.nodes {
+            let p = j.node_pos(&n.key).unwrap();
+            assert!((p.x - n.x).abs() < 0.001 && (p.y - n.y).abs() < 0.001);
+        }
+        let mut off = Jelly::new(&old);
+        off.sync_layout_branch(&expanded, false);
+        off.snap(&expanded);
+        for n in &expanded.nodes {
+            let p = off.node_pos(&n.key).unwrap();
+            assert_eq!((p.x, p.y), (n.x, n.y));
+            let q = j.node_pos(&n.key).unwrap();
+            assert!((p.x - q.x).abs() < 0.001 && (p.y - q.y).abs() < 0.001);
         }
     }
 }
