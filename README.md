@@ -18,37 +18,45 @@ Gitee：<https://gitee.com/mwell3671/woodnote>
 
 ## 先看几眼
 
-下面几张是较早预览的界面留档（用演示数据拍的），最新版的纸墨外观、纸叶 / 纸列 / 枝图三种画布与搜索界面以本版更新记录和实际打开为准。
+下面九张都用 v0.6.0-preview.1 的正式构建配合演示数据拍摄，展示这一版的纸本目录页、纸叶 / 纸列 / 枝图三种画布、统一搜索结果页，以及纸面菜单与「关于木笺」弹窗。
 
 ![文件夹树](docs/screenshots/01-outline.png)
 
-*文件夹树。备注或发布者放在右边一列，滚到哪算哪，底部不会切出半行字。*
+*文件夹树。新版的纸本目录页：左侧纸页上写着「WOODNOTE / CATALOGUE」和「文件夹」，右上角是总数 54 项。分类一行行展开，软件名在左，备注或发布者对齐在右列，底部状态栏写着「本地示例清单 · 所有数据只保存在这台电脑」。*
 
-![扇形总览](docs/screenshots/02-canvas-life-overview.png)
+![纸叶总览](docs/screenshots/02-canvas-life-overview.png)
 
-*生命模式刚打开的样子。分类从根节点向右扇开，大分类伸得远一点，不是竖着排一列。*
+*纸叶总览，也是新装的默认画布。深色墨印「木笺」居中，下面一行「全部软件 · 54 项」；九个分类和空的「待分类」收成浅色纸笺，分列墨印两翼，各自带彩色书脊和计数，不再是从根节点散开的旧扇形。*
 
-![展开一个分类](docs/screenshots/03-canvas-expanded-branch.png)
+![展开一个大分类](docs/screenshots/03-canvas-expanded-branch.png)
 
-*展开「开发与数据」。子项从这张卡片向右外侧散开，镜头会自动移到能看全的位置。*
+*在纸叶里展开「开发与数据」。本来的分类纸笺整齐退到左边一列，中间仍是墨印；右边摊开一张朱砂描边的大纸叶，右上盖着「展开中」印，写着「02 / DEV & DATA」「开发与数据」和 8 项。纸叶里按行列出 DBeaver、Docker Desktop、Git、JupyterLab、Neovim、Postman、RustRover、Visual Studio Code，每行下面带着各自的备注或类型。*
 
-![拖动时连线被拉弯](docs/screenshots/04-life-jelly-drag.png)
+![枝图里拖动时连线被拉弯](docs/screenshots/04-life-jelly-drag.png)
 
-*按着 Git 往左下拉。走的就是原来那张卡片，连线慢半拍跟过来；松手没落到文件夹上就弹回去。*
+*枝图里按住 DBeaver 往左下拖的证据帧。卡片跟着指针离开「开发与数据」的竖排纸签，红色连线慢半拍弯过去，其余纸签还留在原位；底部提示「正在拖动『DBeaver』· 松手落在文件夹上即可归类，Esc 取消」，没落到文件夹上松手会弹回去。*
 
-![拖到另一个分支](docs/screenshots/05-cross-branch-drop.png)
+![纸列](docs/screenshots/05-paper-columns.png)
 
-*把 Postman 拖到「设计与创作」下面。它已经归过去了，目标分类自动展开，计数也变了。*
+*纸列。点「开枝」把全部列摊开后，九个分类和空的「待分类」变成一排窄纸列，每列顶上带色脊、名字和计数，下面是一张张写着软件名的小纸签；选中的「开发与数据」用朱砂边框标出，底部状态栏提示「纸列 · 已展开全部列的软件纸签」。*
 
-![编辑模式对齐线](docs/screenshots/06-edit-snap-guide.png)
+![枝图](docs/screenshots/06-branch-tree.png)
 
-*编辑模式可以手动摆位置。拖到跟别的卡片对齐时会出虚线，按 Alt 临时关掉吸附。*
+*枝图。根节点「木笺」居中，分类纸卡围在四周；「开发与数据」处于「展开中」，八张软件纸签用弹簧连线朝右下扇出，其余分类收成带计数的纸卡，计数随分类颜色变化。*
 
-![最大化后整套界面放大](docs/screenshots/07-maximized-responsive.png)
+![搜索结果](docs/screenshots/07-search-results.png)
 
-*窗口最大化以后，工具栏、字、卡片、线一起放大，不是只把背景铺宽。*
+*画布里的搜索结果页。在搜索框输入 `st`，三种画布都会切到同一张「WOODNOTE / SEARCH RESULTS · 搜索结果」纸叶：右上角大字写 6 项，下面平铺 Steam、CrystalDiskInfo、OBS Studio、Postman、RustRover、Visual Studio Code 六条命中，命中的字母标朱砂红，行下附所属分类和备注或发布者；第一行已默认选中，底部状态栏同步显示匹配数与「↑↓ 选择 · Enter 启动 · Esc 清空」。*
 
-截图里的软件是 `examples/seed_demo.rs` 造的演示数据，不是谁的电脑清单。
+![更多菜单](docs/screenshots/08-more-menu.png)
+
+*「更多」菜单。纸面质感的浮层，带硬投影和细描边：上方是「柔和动效」「显示系统组件」「显示隐藏项」三个勾选项，下面是「布局」「画布背景」「分组方式」子菜单，以及「全盘深挖…」「设置…」「打开数据目录」「关于木笺」「退出木笺」。*
+
+![关于木笺](docs/screenshots/09-about-woodnote.png)
+
+*「更多 → 关于木笺」。背景压暗后居中弹出纸面信息卡，左上朱印「笺」旁写「关于木笺」，正文是「木笺 · by mwell3671」「当前版本：v0.6.0-preview.1」「MIT License · Copyright (c) 2026 mwell3671」，右下是深色「知道了」按钮。*
+
+截图里的软件是 `examples/seed_demo.rs` 生成的 54 条合成演示数据（来源均为 `demo seed`），没有任何真实扫描条目；九张图全部由已发布的 v0.6.0-preview.1 正式构建拍摄。
 
 ## 它从哪找软件
 
