@@ -982,15 +982,18 @@ impl WinApp {
     }
 
     fn canvas_node_at(&self, x: f32, y: f32) -> Option<(String, LayoutKind)> {
-        for ni in self.visual_order().into_iter().rev() {
-            let n = &self.core.layout.nodes[ni];
-            if let Some((bx, by, bw, bh)) = self.node_screen.get(&n.key) {
-                if x >= *bx && x <= bx + bw && y >= *by && y <= by + bh {
-                    return Some((n.key.clone(), n.kind));
-                }
-            }
-        }
-        None
+        let order = self.visual_order();
+        let kinds: Vec<LayoutKind> = self.core.layout.nodes.iter().map(|n| n.kind).collect();
+        let rects: Vec<Option<(f32, f32, f32, f32)>> = self
+            .core
+            .layout
+            .nodes
+            .iter()
+            .map(|n| self.node_screen.get(&n.key).copied())
+            .collect();
+        let app_first = woodnote::ui::presentation::folio_active(&self.core.layout);
+        hit_from_screens(&order, &kinds, &rects, x, y, app_first)
+            .map(|ni| (self.core.layout.nodes[ni].key.clone(), kinds[ni]))
     }
 
     fn current_node_pos(&self, key: &str) -> Option<(f32, f32)> {
@@ -3101,6 +3104,29 @@ impl WinApp {
     }
 }
 
+fn hit_from_screens(
+    order: &[usize],
+    kinds: &[LayoutKind],
+    rects: &[Option<(f32, f32, f32, f32)>],
+    x: f32,
+    y: f32,
+    app_first: bool,
+) -> Option<usize> {
+    let inside = |r: Option<(f32, f32, f32, f32)>| {
+        r.is_some_and(|(bx, by, bw, bh)| x >= bx && x <= bx + bw && y >= by && y <= by + bh)
+    };
+    if app_first {
+        if let Some(&ni) = order
+            .iter()
+            .rev()
+            .find(|&&ni| kinds[ni] == LayoutKind::App && inside(rects[ni]))
+        {
+            return Some(ni);
+        }
+    }
+    order.iter().rev().find(|&&ni| inside(rects[ni])).copied()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LayoutKindOrRow {
     Folder,
@@ -3207,6 +3233,26 @@ mod tests {
     use woodnote::model::{AppItem, ItemKind};
     use woodnote::ui::outline::{build_outline, OutlineRow, RowKind};
     use woodnote::view::{build_view, ViewOptions};
+
+    #[test]
+    fn folio_rows_win_hit_testing_over_selected_sheet_container() {
+        // Node 0 is the selected folio folder (last in visual_order), node 1 its row.
+        let order = [1usize, 0];
+        let kinds = [LayoutKind::Folder, LayoutKind::App];
+        let rects = [
+            Some((780.0, 128.0, 416.0, 514.0)),
+            Some((808.0, 208.0, 360.0, 52.0)),
+        ];
+        assert_eq!(
+            hit_from_screens(&order, &kinds, &rects, 920.0, 230.0, true),
+            Some(1)
+        );
+        assert_eq!(
+            hit_from_screens(&order, &kinds, &rects, 920.0, 160.0, true),
+            Some(0),
+            "header area outside rows still belongs to the folio"
+        );
+    }
 
     #[test]
     fn context_menu_path_actions_have_honest_labels_and_commands() {
