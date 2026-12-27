@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::catalog::Catalog;
@@ -188,10 +188,50 @@ impl App {
     }
 
     fn options(&self) -> ViewOptions {
+        let category_hints = if self.is_initial_grouping() {
+            self.catalog
+                .items
+                .iter()
+                .map(|item| (item.id.clone(), self.item_category_label(item).to_lowercase()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         ViewOptions {
             show_hidden: self.settings.show_hidden,
             show_system: self.settings.show_system,
             query: self.query.clone(),
+            category_hints,
+        }
+    }
+
+    pub fn canonical_folder_path(&self, folder_id: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut cur = folder_id;
+        let mut guard = 0;
+        while cur != ROOT && guard <= self.folders.folders.len() + 1 {
+            let Some(folder) = self.folders.get(cur) else {
+                break;
+            };
+            names.push(folder.name.clone());
+            cur = folder.parent_id.as_str();
+            guard += 1;
+        }
+        names.reverse();
+        names
+    }
+
+    pub fn item_category_label(&self, item: &AppItem) -> String {
+        let folder_id = self
+            .catalog
+            .get(&item.id)
+            .map(|it| it.folder_id.as_str())
+            .unwrap_or(item.folder_id.as_str());
+        let names = self.canonical_folder_path(folder_id);
+        if names.is_empty() {
+            self.folders.name_of(folder_id).to_string()
+        } else {
+            names.join(" / ")
         }
     }
 
