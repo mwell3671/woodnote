@@ -1854,12 +1854,12 @@ impl WinApp {
                             148,
                             0,
                         );
-                        let title_size = (22.0 * z).clamp(14.0, 26.0);
+                        let title_size = (20.0 * z).clamp(13.0, 22.0);
                         g.draw_display_text(
                             sx + 11.0 * z,
                             sy + 13.0 * z,
                             sw - 18.0 * z,
-                            30.0 * z,
+                            40.0 * z,
                             Display::Root.text(),
                             title_size,
                             PAPER,
@@ -1888,9 +1888,9 @@ impl WinApp {
                             255,
                             1,
                         );
-                        let meta_y = sy + 44.0 * z;
+                        let meta_y = sy + 48.0 * z;
                         let bar_x = sx + 12.0 * z;
-                        let bar_y = sy + 51.0 * z;
+                        let bar_y = sy + 56.0 * z;
                         g.fill_round_rect(
                             bar_x,
                             bar_y,

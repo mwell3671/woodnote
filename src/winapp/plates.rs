@@ -354,4 +354,59 @@ mod tests {
             1300.0, 100.0, 100.0, 30.0, 1240.0, 56.0, 728.0
         ));
     }
+    #[test]
+    fn compact_branch_root_serif_title_and_meta_render_in_separate_bands() {
+        use windows::Win32::Graphics::Gdi::GetPixel;
+        use woodnote::ui::display_font::Display;
+        let gd = GdiPlus::new().expect("GDI+");
+        let mut gd = gd;
+        let back = BackBuffer::new(220, 110).expect("buffer");
+        gd.begin(back.dc);
+        gd.set_world_scale(1.0);
+        gd.reset_clip();
+        gd.fill_rect(0.0, 0.0, 220.0, 110.0, WARM.seal.opaque());
+        let z = 1.0f32;
+        let (sx, sy) = (20.0f32, 12.0f32);
+        gd.draw_display_text(
+            sx + 11.0 * z,
+            sy + 13.0 * z,
+            166.0 * z,
+            40.0 * z,
+            Display::Root.text(),
+            20.0 * z,
+            WARM.paper,
+            255,
+            0,
+        );
+        gd.draw_display_text(
+            sx + 12.0 * z + 24.0 * z,
+            sy + 48.0 * z,
+            100.0 * z,
+            20.0 * z,
+            Display::RootLabel.text(),
+            11.0 * z,
+            WARM.paper,
+            240,
+            0,
+        );
+        gd.end();
+        let count_bright = |y0: i32, y1: i32| -> usize {
+            let mut n = 0;
+            for y in y0..y1 {
+                for x in 30..170 {
+                    let c = unsafe { GetPixel(back.dc, x, y) }.0;
+                    if (c & 0xff) > 170 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert!(
+            count_bright(30, 54) > 40,
+            "compact root serif title missing or dropped"
+        );
+        assert!(count_bright(60, 78) > 20, "compact root meta label missing");
+        gd.end();
+    }
 }
