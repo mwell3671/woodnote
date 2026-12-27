@@ -55,12 +55,7 @@ pub fn max_scroll(row_count: usize, viewport_height: f32) -> f32 {
     (row_count as f32 * ROW_H - viewport_height.max(0.0)).max(0.0)
 }
 
-pub fn reveal_scroll(
-    index: usize,
-    row_count: usize,
-    viewport_height: f32,
-    current: f32,
-) -> f32 {
+pub fn reveal_scroll(index: usize, row_count: usize, viewport_height: f32, current: f32) -> f32 {
     let view = viewport_height.max(1.0);
     let limit = max_scroll(row_count, view);
     let mut scroll = current.clamp(0.0, limit);

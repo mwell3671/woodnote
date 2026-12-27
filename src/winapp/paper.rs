@@ -1268,19 +1268,8 @@ impl WinApp {
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
                     draw_text_highlighted(
-                        g,
-                        name_x,
-                        top,
-                        320.0,
-                        rh,
-                        &row.label,
-                        13.5,
-                        INK,
-                        alpha,
-                        false,
-                        0,
-                        highlights,
-                        CINNABAR,
+                        g, name_x, top, 320.0, rh, &row.label, 13.5, INK, alpha, false, 0,
+                        highlights, CINNABAR,
                     );
                     let mut secondary = String::new();
                     if let Some(idx_item) = row.item_index {

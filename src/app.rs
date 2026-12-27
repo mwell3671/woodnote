@@ -202,7 +202,12 @@ impl App {
             self.catalog
                 .items
                 .iter()
-                .map(|item| (item.id.clone(), self.item_category_label(item).to_lowercase()))
+                .map(|item| {
+                    (
+                        item.id.clone(),
+                        self.item_category_label(item).to_lowercase(),
+                    )
+                })
                 .collect()
         } else {
             HashMap::new()
@@ -2322,8 +2327,14 @@ mod tests {
         assert_eq!(app.query, "alpha");
         assert_eq!(app.search_result_keys(), vec!["other", "app", "beta"]);
         assert_eq!(app.first_launchable_search_key().as_deref(), Some("app"));
-        assert_eq!(app.step_search_selection(None, true).as_deref(), Some("other"));
-        assert_eq!(app.step_search_selection(None, false).as_deref(), Some("beta"));
+        assert_eq!(
+            app.step_search_selection(None, true).as_deref(),
+            Some("other")
+        );
+        assert_eq!(
+            app.step_search_selection(None, false).as_deref(),
+            Some("beta")
+        );
         assert_eq!(
             app.step_search_selection(Some("app"), true).as_deref(),
             Some("beta")
@@ -2337,10 +2348,7 @@ mod tests {
             Some("beta")
         );
         assert_eq!(app.search_enter_key(None).as_deref(), Some("other"));
-        assert_eq!(
-            app.search_enter_key(Some("beta")).as_deref(),
-            Some("beta")
-        );
+        assert_eq!(app.search_enter_key(Some("beta")).as_deref(), Some("beta"));
         assert_eq!(
             app.search_enter_key(Some("stale")).as_deref(),
             Some("other")
@@ -2395,7 +2403,10 @@ mod tests {
             let collapsed_file = std::fs::read(&app.paths.canvas_state).unwrap_or_default();
             app.set_query("wx");
             assert!(app.view.query_active);
-            assert!(app.layout.nodes.is_empty(), "{render:?} must use transient search page");
+            assert!(
+                app.layout.nodes.is_empty(),
+                "{render:?} must use transient search page"
+            );
             assert_eq!(app.canvas_collapsed, collapsed);
             assert_eq!(app.manual, manual);
             assert_eq!(app.camera.x, 37.0);
@@ -2428,34 +2439,75 @@ mod tests {
             it.target = target.into();
             it
         };
-        app.catalog
-            .insert_or_replace(row("auto-wx", "微信", F_INBOX, r"C:\Tencent\Weixin\Weixin.exe"));
-        app.catalog
-            .insert_or_replace(row("auto-chatgpt", "ChatGPT", F_INBOX, "OpenAI.Codex_2p2nqsd0c76g0!App"));
-        app.catalog
-            .insert_or_replace(row("old-wrong", "Adobe Photoshop 2025", "cat01", r"C:\Adobe\Photoshop.exe"));
-        app.catalog
-            .insert_or_replace(row("old-wallpaper", "Wallpaper Engine", "cat06", "steam://rungameid/431960"));
-        app.catalog
-            .insert_or_replace(row("pinned-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin2.exe"));
+        app.catalog.insert_or_replace(row(
+            "auto-wx",
+            "微信",
+            F_INBOX,
+            r"C:\Tencent\Weixin\Weixin.exe",
+        ));
+        app.catalog.insert_or_replace(row(
+            "auto-chatgpt",
+            "ChatGPT",
+            F_INBOX,
+            "OpenAI.Codex_2p2nqsd0c76g0!App",
+        ));
+        app.catalog.insert_or_replace(row(
+            "old-wrong",
+            "Adobe Photoshop 2025",
+            "cat01",
+            r"C:\Adobe\Photoshop.exe",
+        ));
+        app.catalog.insert_or_replace(row(
+            "old-wallpaper",
+            "Wallpaper Engine",
+            "cat06",
+            "steam://rungameid/431960",
+        ));
+        app.catalog.insert_or_replace(row(
+            "pinned-inbox",
+            "微信",
+            F_INBOX,
+            r"C:\Tencent\Weixin2.exe",
+        ));
         app.catalog.get_mut("pinned-inbox").unwrap().pinned = true;
-        app.catalog
-            .insert_or_replace(row("locked-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin3.exe"));
+        app.catalog.insert_or_replace(row(
+            "locked-inbox",
+            "微信",
+            F_INBOX,
+            r"C:\Tencent\Weixin3.exe",
+        ));
         app.catalog.get_mut("locked-inbox").unwrap().folder_locked = true;
-        app.catalog
-            .insert_or_replace(row("noted-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin4.exe"));
+        app.catalog.insert_or_replace(row(
+            "noted-inbox",
+            "微信",
+            F_INBOX,
+            r"C:\Tencent\Weixin4.exe",
+        ));
         app.catalog.get_mut("noted-inbox").unwrap().notes = "手动备注".into();
         let mut other = row("other-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin5");
         other.kind = ItemKind::Other;
         app.catalog.insert_or_replace(other);
-        app.catalog
-            .insert_or_replace(row("dormant-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin6.exe"));
+        app.catalog.insert_or_replace(row(
+            "dormant-inbox",
+            "微信",
+            F_INBOX,
+            r"C:\Tencent\Weixin6.exe",
+        ));
         app.catalog.get_mut("dormant-inbox").unwrap().status = "dormant".into();
-        app.catalog
-            .insert_or_replace(row("deep-inbox", "微信", F_INBOX, r"C:\Tencent\Weixin7.exe"));
+        app.catalog.insert_or_replace(row(
+            "deep-inbox",
+            "微信",
+            F_INBOX,
+            r"C:\Tencent\Weixin7.exe",
+        ));
         app.catalog.get_mut("deep-inbox").unwrap().status = "deep_unclaimed".into();
         app.catalog.insert_or_replace({
-            let mut it = row("old-wallpaper", "Wallpaper Engine", "cat06", "steam://rungameid/431960");
+            let mut it = row(
+                "old-wallpaper",
+                "Wallpaper Engine",
+                "cat06",
+                "steam://rungameid/431960",
+            );
             it.kind = ItemKind::Steam;
             it
         });
@@ -2471,9 +2523,18 @@ mod tests {
         assert_eq!(migrated.settings.auto_classify_rev, 2);
         assert_eq!(std::fs::read(&backup).unwrap(), original_bytes);
         assert_eq!(migrated.catalog.get("auto-wx").unwrap().folder_id, "cat04");
-        assert_eq!(migrated.catalog.get("auto-chatgpt").unwrap().folder_id, "cat01");
-        assert_eq!(migrated.catalog.get("old-wrong").unwrap().folder_id, "cat01");
-        assert_eq!(migrated.catalog.get("old-wallpaper").unwrap().folder_id, "cat06");
+        assert_eq!(
+            migrated.catalog.get("auto-chatgpt").unwrap().folder_id,
+            "cat01"
+        );
+        assert_eq!(
+            migrated.catalog.get("old-wrong").unwrap().folder_id,
+            "cat01"
+        );
+        assert_eq!(
+            migrated.catalog.get("old-wallpaper").unwrap().folder_id,
+            "cat06"
+        );
         for id in [
             "pinned-inbox",
             "locked-inbox",

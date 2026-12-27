@@ -299,10 +299,7 @@ const BY_AUMID: &[(&str, &[&str])] = &[
 ];
 
 /// Steam also distributes applications that are not games.
-const BY_STEAM_APPID: &[(&str, &[&str])] = &[
-    ("cat05", &["1905180"]),
-    ("cat07", &["431960"]),
-];
+const BY_STEAM_APPID: &[(&str, &[&str])] = &[("cat05", &["1905180"]), ("cat07", &["431960"])];
 
 fn normalize(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -426,12 +423,7 @@ mod tests {
             "mubu.com",
         );
         assert_eq!(lookup(&mubu), Some("cat01"));
-        let recovery = item(
-            ItemKind::Exe,
-            "照片恢复工具",
-            r"D:\Apps\recover.exe",
-            "",
-        );
+        let recovery = item(ItemKind::Exe, "照片恢复工具", r"D:\Apps\recover.exe", "");
         assert_eq!(lookup(&recovery), None);
         let runtime = item(ItemKind::Exe, "运行库修复", r"D:\Apps\fix.exe", "");
         assert_eq!(lookup(&runtime), None);

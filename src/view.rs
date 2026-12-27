@@ -85,8 +85,7 @@ fn explicit_path_or_exe(token: &str) -> bool {
 }
 
 fn explicit_aumid(token: &str) -> bool {
-    token.contains('!')
-        || (token.len() >= 6 && token.chars().all(|ch| ch.is_ascii_alphanumeric()))
+    token.contains('!') || (token.len() >= 6 && token.chars().all(|ch| ch.is_ascii_alphanumeric()))
 }
 
 fn target_stem(item: &AppItem) -> Option<String> {
@@ -264,8 +263,8 @@ pub fn build_view(catalog: &Catalog, tree: &FolderTree, opts: &ViewOptions) -> V
     if active {
         for f in &tree.folders {
             let name = f.name.to_lowercase();
-            let matches = !crate::grouping::is_virtual(&f.id)
-                && tokens.iter().all(|t| name.contains(t));
+            let matches =
+                !crate::grouping::is_virtual(&f.id) && tokens.iter().all(|t| name.contains(t));
             self_match.insert(f.id.clone(), matches);
         }
     }
@@ -689,12 +688,7 @@ mod tests {
     fn search_ranking_prefers_name_prefix_then_substring_notes_publisher() {
         let tree = FolderTree::default_tree();
         let mut c = Catalog::new();
-        c.insert_or_replace(searchable(
-            "pub",
-            "Beta",
-            "cat01",
-            r"D:\Apps\App.exe",
-        ));
+        c.insert_or_replace(searchable("pub", "Beta", "cat01", r"D:\Apps\App.exe"));
         c.items[0].publisher = "Alpha Corp".into();
         c.insert_or_replace(searchable("notes", "Aardvark", "cat01", r"D:\Apps\App.exe"));
         c.items[1].notes = "alpha reference".into();
@@ -863,7 +857,8 @@ mod tests {
 
     #[test]
     fn highlight_ranges_cover_direct_and_pinyin_name_matches() {
-        let toks = |items: &[&str]| -> Vec<String> { items.iter().map(|s| s.to_string()).collect() };
+        let toks =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| s.to_string()).collect() };
         assert_eq!(highlight_ranges("微信", &toks(&["weixin"])), vec![(0, 6)]);
         assert_eq!(highlight_ranges("微信", &toks(&["wx"])), vec![(0, 6)]);
         assert_eq!(

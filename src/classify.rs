@@ -3127,7 +3127,9 @@ mod tests {
 
     #[test]
     fn builtin_publisher_score_is_removed_and_non_builtin_falls_through() {
-        assert!(PUBLISHERS.iter().all(|(category, _)| *category != CAT_BUILTIN));
+        assert!(PUBLISHERS
+            .iter()
+            .all(|(category, _)| *category != CAT_BUILTIN));
         // "终端" alone would be an exact built-in name (cat09) plus weak dev evidence;
         // JetBrains path/publisher add real dev evidence. Without Windows provenance the
         // built-in bucket must be zeroed before choosing a winner, leaving the dev score.

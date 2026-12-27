@@ -143,14 +143,7 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32) {
                 3.0,
                 WARM.cinnabar_tint.argb(232),
             );
-            g.fill_round_rect(
-                rx,
-                ry + 1.0,
-                3.0,
-                rh - 2.0,
-                1.2,
-                WARM.cinnabar.opaque(),
-            );
+            g.fill_round_rect(rx, ry + 1.0, 3.0, rh - 2.0, 1.2, WARM.cinnabar.opaque());
         } else if hot {
             g.fill_round_rect(rx, ry + 1.0, rw, rh - 2.0, 3.0, WARM.paper_lo.argb(175));
         }
@@ -236,14 +229,7 @@ pub(super) fn draw(app: &mut WinApp, w: f32, h: f32) {
         let track_x = sx + sw - 12.0;
         let track_y = rows_top + 4.0;
         let track_h = (rows_bottom - rows_top - 8.0).max(20.0);
-        g.fill_round_rect(
-            track_x,
-            track_y,
-            4.0,
-            track_h,
-            2.0,
-            WARM.rule.argb(135),
-        );
+        g.fill_round_rect(track_x, track_y, 4.0, track_h, 2.0, WARM.rule.argb(135));
         let visible_h = sheet.rows_height();
         let total_h = row_count as f32 * geo::ROW_H;
         let thumb_h = (track_h * visible_h / total_h).clamp(28.0, track_h);

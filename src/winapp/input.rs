@@ -183,10 +183,7 @@ fn key_down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> boo
 }
 
 fn search_edit_key_consumed(vk: u32) -> bool {
-    vk == VK_F5.0 as u32
-        || vk == VK_F2.0 as u32
-        || vk == VK_DOWN.0 as u32
-        || vk == VK_UP.0 as u32
+    vk == VK_F5.0 as u32 || vk == VK_F2.0 as u32 || vk == VK_DOWN.0 as u32 || vk == VK_UP.0 as u32
 }
 
 impl WinApp {
@@ -233,10 +230,8 @@ impl WinApp {
         } else if self.core.view.query_active {
             let keys = self.core.search_result_keys();
             if let Some(index) = keys.iter().position(|candidate| candidate == key) {
-                let page = woodnote::ui::search_results::sheet(
-                    self.client_w as f32,
-                    self.client_h as f32,
-                );
+                let page =
+                    woodnote::ui::search_results::sheet(self.client_w as f32, self.client_h as f32);
                 self.search_scroll = woodnote::ui::search_results::reveal_scroll(
                     index,
                     keys.len(),
@@ -1111,7 +1106,9 @@ impl WinApp {
             .find(|item| {
                 self.node_screen
                     .get(&item.id)
-                    .is_some_and(|&(rx, ry, rw, rh)| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh)
+                    .is_some_and(|&(rx, ry, rw, rh)| {
+                        x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    })
             })
             .map(|item| item.id.clone())
     }
@@ -2449,10 +2446,8 @@ impl WinApp {
             return;
         }
         if self.core.view.query_active {
-            let page = woodnote::ui::search_results::sheet(
-                self.client_w as f32,
-                self.client_h as f32,
-            );
+            let page =
+                woodnote::ui::search_results::sheet(self.client_w as f32, self.client_h as f32);
             self.search_scroll = woodnote::ui::search_results::scroll_by_rows(
                 self.search_scroll,
                 delta / 120.0,
