@@ -21,7 +21,6 @@ pub const CHILD_ROW_GAP: f32 = 18.0;
 pub const PARENT_CLUSTER_GAP: f32 = 76.0;
 const BRANCH_CLUSTER_GAP: f32 = 34.0;
 const TOP_GAP: f32 = 70.0;
-const MAX_ROWS_PER_COLUMN: usize = 10;
 
 #[derive(Clone)]
 struct Block {
@@ -49,27 +48,16 @@ fn transpose_rows(blocks: &[Block], cols: usize) -> (f32, f32, Vec<(f32, f32)>) 
     (max_width, (y - CHILD_ROW_GAP).max(0.0), origins)
 }
 
-type GridCandidate = (f64, usize, f32, f32, Vec<(f32, f32)>);
-
 fn choose_grid(blocks: &[Block]) -> (usize, f32, f32, Vec<(f32, f32)>) {
     let count = blocks.len();
-    let mut best: Option<GridCandidate> = None;
-    for cols in 1..=count {
-        let rows = count.div_ceil(cols);
-        if rows > MAX_ROWS_PER_COLUMN && cols < count {
-            continue;
-        }
-        let (width, height, origins) = transpose_rows(blocks, cols);
-        let aspect = (width / height.max(1.0)).max(height / width.max(1.0));
-        let score = width as f64 * height as f64 * (aspect as f64).sqrt();
-        if best.as_ref().is_none_or(|(old_score, old_cols, ..)| {
-            score < *old_score - 0.5 || ((score - *old_score).abs() <= 0.5 && cols < *old_cols)
-        }) {
-            best = Some((score, cols, width, height, origins));
-        }
-    }
-    let (_, cols, width, height, origins) =
-        best.unwrap_or_else(|| (0.0, 1, blocks[0].width, blocks[0].height, vec![(0.0, 0.0)]));
+    // Screen-first balance: 27 children become 6 columns x 5 rows instead of a tall 3x9 block.
+    let desired_rows = if count <= 3 {
+        1
+    } else {
+        ((count as f32 / 1.25).sqrt()).ceil() as usize
+    };
+    let cols = count.div_ceil(desired_rows.max(1)).clamp(1, count);
+    let (width, height, origins) = transpose_rows(blocks, cols);
     (cols, width, height, origins)
 }
 
@@ -280,27 +268,39 @@ pub fn compute_branch_layout(
     let mut out_x = vec![0.0f32; layout.nodes.len()];
     let mut out_y = vec![0.0f32; layout.nodes.len()];
     let mut assigned = vec![false; layout.nodes.len()];
+    // Large first-level sets (initial groups) use two columns per bank and several rows.
+    // Collapsed category trees keep the familiar single-column banks, so the gathered view
+    // stays exactly as before; once expanded, the same banks pack horizontally as needed.
+    let side_cols = if tops.len() > 11 { 2 } else { 1 };
     for (is_right, group) in [(true, &right), (false, &left)] {
         if group.is_empty() {
             continue;
         }
-        let total: f32 = group.iter().map(|&i| blocks[i].height).sum::<f32>()
-            + BRANCH_CLUSTER_GAP * (group.len() - 1) as f32;
-        let mut top = center_y - total * 0.5;
-        for &i in group {
-            let block = &blocks[i];
-            for &(node_index, x, y) in &block.nodes {
+        let mut placed: Vec<(usize, f32, f32)> = Vec::new();
+        let mut y = 0.0f32;
+        for row in group.chunks(side_cols) {
+            let row_h = row.iter().map(|&i| blocks[i].height).fold(0.0f32, f32::max);
+            let mut x = 0.0f32;
+            for &i in row {
+                placed.push((i, x, y));
+                x += blocks[i].width + BRANCH_CLUSTER_GAP;
+            }
+            y += row_h + BRANCH_CLUSTER_GAP;
+        }
+        let total = (y - BRANCH_CLUSTER_GAP).max(0.0);
+        let top = center_y - total * 0.5;
+        for (i, local_x, local_y) in placed {
+            for &(node_index, x, y) in &blocks[i].nodes {
                 let width = layout.nodes[node_index].w;
                 let (gx, gy) = if is_right {
-                    (root_w + TOP_GAP + x, top + y)
+                    (root_w + TOP_GAP + local_x + x, top + local_y + y)
                 } else {
-                    (-TOP_GAP - x - width, top + y)
+                    (-TOP_GAP - local_x - x - width, top + local_y + y)
                 };
                 out_x[node_index] = gx;
                 out_y[node_index] = gy;
                 assigned[node_index] = true;
             }
-            top += block.height + BRANCH_CLUSTER_GAP;
         }
     }
     for i in 0..layout.nodes.len() {
@@ -435,9 +435,15 @@ mod tests {
             CHILD_COL_GAP * cam.2,
             CHILD_ROW_GAP * cam.2
         );
-        assert!(columns.len() >= 3);
-        assert!(tallest <= 9);
-        assert!(cam.2 >= 0.62);
+        assert!(columns.len() >= 6, "expected a horizontal 6-column cluster");
+        assert!(tallest <= 5, "expected at most five rows per column");
+        assert!(cam.2 >= 0.45);
+        let screen_bounds_w = (layout.max_x - layout.min_x) * cam.2;
+        let screen_bounds_h = (layout.max_y - layout.min_y) * cam.2;
+        assert!(
+            screen_bounds_w > screen_bounds_h * 2.0,
+            "whole map must spread horizontally"
+        );
         let p_rect = screen_rect(parent, cam);
         let mut cxmin = f32::INFINITY;
         let mut cxmax = f32::NEG_INFINITY;

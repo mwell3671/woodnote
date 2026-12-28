@@ -923,6 +923,28 @@ impl WinApp {
         }
     }
 
+    /// Hover changes only alter the old and new outline rows; keep the paper page, top bar and
+    /// every other row outside the update region.
+    pub fn invalidate_outline_rows(&self, keys: &[&str]) {
+        if self.hwnd.0.is_null() || keys.is_empty() {
+            return;
+        }
+        for &(_, ref key, _, y, _, h) in &self.outline_hits {
+            if !keys.contains(&key.as_str()) {
+                continue;
+            }
+            let rect = windows::Win32::Foundation::RECT {
+                left: 0,
+                top: ((y - 1.0) * self.ui_scale).floor() as i32,
+                right: ((self.client_w as f32) * self.ui_scale).ceil() as i32,
+                bottom: ((y + h + 1.0) * self.ui_scale).ceil() as i32,
+            };
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), Some(&rect), false);
+            }
+        }
+    }
+
     /// Convert a physical client size into the logical design viewport and update the
     /// responsive magnification. Returns true when the scale changed.
     pub fn apply_viewport(&mut self, pixel_w: i32, pixel_h: i32) -> bool {

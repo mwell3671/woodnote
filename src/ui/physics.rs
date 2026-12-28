@@ -27,8 +27,8 @@ const EDGE_K: f32 = 96.0;
 const EDGE_C: f32 = 10.8;
 pub const EDGE_PARTICLES: usize = 8;
 const MAX_STEP: f32 = 1.0 / 120.0;
-const BRANCH_SPRING_K: f32 = 3600.0;
-const BRANCH_SPRING_C: f32 = 86.0;
+const BRANCH_SPRING_K: f32 = 64000.0;
+const BRANCH_SPRING_C: f32 = 440.0;
 const BRANCH_START_GAP: f32 = 8.0;
 const BRANCH_OVERSHOOT: f32 = 6.0;
 
@@ -820,9 +820,9 @@ impl Jelly {
                             n.branch_start.x + n.branch_dir.x * n.branch_s,
                             n.branch_start.y + n.branch_dir.y * n.branch_s,
                         );
-                        if n.branch_elapsed >= 0.04
-                            && ((n.branch_s - n.branch_len).abs() < 0.25 && n.branch_v.abs() < 1.5
-                                || n.branch_elapsed > 0.7)
+                        if n.branch_elapsed >= 0.03
+                            && ((n.branch_s - n.branch_len).abs() < 3.0 && n.branch_v.abs() < 35.0
+                                || n.branch_elapsed > 0.075)
                         {
                             n.pos = n.target;
                             n.branch_anim = false;

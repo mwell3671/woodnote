@@ -198,8 +198,26 @@ impl WinApp {
                 }
             }
             let has_back = self.back.is_some();
+            let outline_partial = has_back
+                && self.core.settings.view == ViewMode::Outline
+                && (ps.rcPaint.left > 0
+                    || ps.rcPaint.top > 0
+                    || ps.rcPaint.right < self.pixel_w
+                    || ps.rcPaint.bottom < self.pixel_h);
+            if outline_partial {
+                let s = self.ui_scale.max(0.1);
+                self.gdip.set_clip_rect(
+                    ps.rcPaint.left as f32 / s,
+                    ps.rcPaint.top as f32 / s,
+                    (ps.rcPaint.right - ps.rcPaint.left) as f32 / s,
+                    (ps.rcPaint.bottom - ps.rcPaint.top) as f32 / s,
+                );
+            }
             if has_back {
                 self.draw_all();
+                if outline_partial {
+                    self.gdip.reset_clip();
+                }
                 if let Some(b) = &self.back {
                     let t = Instant::now();
                     b.present(hdc);

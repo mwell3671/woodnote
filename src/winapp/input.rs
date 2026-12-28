@@ -1450,6 +1450,8 @@ impl WinApp {
             return;
         }
         let mut changed = false;
+        let old_hover_key = self.hover_key.clone();
+        let old_hover_action = self.hover_action;
         let ha = self.toolbar_hit(mx, my);
         if self.hover_action != ha {
             self.hover_action = ha;
@@ -1468,7 +1470,21 @@ impl WinApp {
             changed = true;
         }
         if changed {
-            self.invalidate();
+            let rows_only = self.core.settings.view == ViewMode::Outline
+                && ha.is_none()
+                && old_hover_action.is_none();
+            if rows_only {
+                let mut keys = Vec::new();
+                if let Some(old) = old_hover_key.as_deref() {
+                    keys.push(old);
+                }
+                if let Some(new) = self.hover_key.as_deref() {
+                    keys.push(new);
+                }
+                self.invalidate_outline_rows(&keys);
+            } else {
+                self.invalidate();
+            }
         }
     }
 
