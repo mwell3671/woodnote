@@ -1,6 +1,6 @@
 # 木笺 · Woodnote
 
-当前版本：`v0.6.0-preview.1 · 公开预览`
+当前版本：`v0.6.0-preview.5 · 公开预览`
 
 GitHub：<https://github.com/mwell3671/woodnote>
 
@@ -258,7 +258,7 @@ cargo run --release -- --data-dir .\demo-data --no-scan
 
 ## 版本号怎么算
 
-现在是 `0.6.0-preview.1`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览，不是外部审核。
+现在是 `0.6.0-preview.5`。`0.x` 就是“能公开用，但还在改”，不装成正式版；`preview.N` 表示这是第几个预览，不是外部审核。
 
 - 同一批预览里的小修小补：往后排 `0.4.0-preview.3`。
 - 这批经过你实际使用、没有要急着改的数据或操作问题，下一版直接去掉后缀发 `0.4.0`。
