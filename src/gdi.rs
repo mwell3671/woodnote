@@ -966,6 +966,54 @@ impl GdiPlus {
         }
     }
 
+    /// Orthogonal branch wiring with small rounded elbows. Straight runs stay exactly axis
+    /// aligned; only a few pixels around each bend are rounded so bus lines never look like
+    /// the old free-form splines.
+    pub fn draw_orthogonal(&mut self, pts: &[(f32, f32)], argb: u32, width: f32) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut rounded: Vec<(f32, f32)> = Vec::with_capacity(pts.len() * 4);
+        rounded.push(pts[0]);
+        for i in 1..pts.len() - 1 {
+            let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1]);
+            let d1 = (a.0 - b.0).hypot(a.1 - b.1);
+            let d2 = (c.0 - b.0).hypot(c.1 - b.1);
+            let r = 3.0f32.min(d1 * 0.4).min(d2 * 0.4);
+            if d1 < 0.01 || d2 < 0.01 || r < 0.2 {
+                rounded.push(b);
+                continue;
+            }
+            let p1 = (b.0 + (a.0 - b.0) / d1 * r, b.1 + (a.1 - b.1) / d1 * r);
+            let p2 = (b.0 + (c.0 - b.0) / d2 * r, b.1 + (c.1 - b.1) / d2 * r);
+            rounded.push(p1);
+            for k in 1..=4 {
+                let t = k as f32 / 4.0;
+                let u = 1.0 - t;
+                rounded.push((
+                    u * u * p1.0 + 2.0 * u * t * b.0 + t * t * p2.0,
+                    u * u * p1.1 + 2.0 * u * t * b.1 + t * t * p2.1,
+                ));
+            }
+        }
+        rounded.push(*pts.last().unwrap());
+        self.point_buf.clear();
+        self.point_buf
+            .extend(rounded.iter().map(|&(x, y)| PointF { X: x, Y: y }));
+        let p = self.pen(argb, width);
+        unsafe {
+            let _ = GdipSetPenStartCap(p, LineCapRound);
+            let _ = GdipSetPenEndCap(p, LineCapRound);
+            let _ = GdipSetPenLineJoin(p, LineJoinRound);
+            let _ = GdipDrawLines(
+                self.graphics,
+                p,
+                self.point_buf.as_ptr(),
+                self.point_buf.len() as i32,
+            );
+        }
+    }
+
     pub fn draw_curve(&mut self, pts: &[(f32, f32)], argb: u32, width: f32, tension: f32) {
         if pts.len() < 2 {
             return;

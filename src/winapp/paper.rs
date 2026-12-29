@@ -1571,6 +1571,8 @@ impl WinApp {
         } else {
             let mut world_pts: Vec<woodnote::ui::physics::Vec2> = Vec::with_capacity(12);
             let mut screen_pts: Vec<(f32, f32)> = Vec::with_capacity(12);
+            let mut branch_segments: std::collections::HashSet<((i32, i32), (i32, i32))> =
+                std::collections::HashSet::new();
             for (i, e) in self.core.layout.edges.iter().enumerate() {
                 if let Some(j) = jelly_ref {
                     if !j.node_visible(&e.from) || !j.node_visible(&e.to) {
@@ -1637,6 +1639,46 @@ impl WinApp {
                         || e.from == d.key
                 });
                 let sel = selected_key.as_deref() == Some(e.to.as_str());
+                let branch_static = self.core.settings.canvas_render == CanvasRender::BranchTree
+                    && !e.route.is_empty()
+                    && dragging.is_none()
+                    && jelly_ref.is_none_or(|j| !j.is_active());
+                if branch_static {
+                    screen_pts.clear();
+                    for pair in e.route.windows(2) {
+                        let q = |p: woodnote::ui::physics::Vec2| {
+                            ((p.x * 100.0).round() as i32, (p.y * 100.0).round() as i32)
+                        };
+                        let (mut a, mut b) = (q(pair[0]), q(pair[1]));
+                        if a > b {
+                            std::mem::swap(&mut a, &mut b);
+                        }
+                        if !branch_segments.insert((a, b)) {
+                            continue;
+                        }
+                        let p0 = to_screen((pair[0].x, pair[0].y));
+                        let p1 = to_screen((pair[1].x, pair[1].y));
+                        if let Some(&last) = screen_pts.last() {
+                            if (last.0 - p0.0).abs() > 0.01 || (last.1 - p0.1).abs() > 0.01 {
+                                screen_pts.push(p0);
+                            }
+                        } else {
+                            screen_pts.push(p0);
+                        }
+                        screen_pts.push(p1);
+                    }
+                    if screen_pts.len() >= 2 {
+                        // 120/255 alpha = 47%: visible branch pigment without the old dark
+                        // overlapping bundle. Every leaf keeps its own final short stub.
+                        g.draw_orthogonal(
+                            &screen_pts,
+                            WARM.branch_deep(e.color_idx.min(9)).argb(120),
+                            1.2,
+                        );
+                        soft_count += 1;
+                    }
+                    continue;
+                }
                 let col = if related || (sel && dragging.is_none()) {
                     CINNABAR
                 } else {

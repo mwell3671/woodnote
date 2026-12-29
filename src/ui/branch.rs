@@ -16,11 +16,13 @@ use crate::view::ViewData;
 use super::layout::{compute_layout_with_options, Layout, LayoutKind, LayoutNode};
 use super::physics::Vec2;
 
-pub const CHILD_COL_GAP: f32 = 18.0;
-pub const CHILD_ROW_GAP: f32 = 18.0;
-pub const PARENT_CLUSTER_GAP: f32 = 76.0;
-const BRANCH_CLUSTER_GAP: f32 = 34.0;
-const TOP_GAP: f32 = 70.0;
+pub const CHILD_COL_GAP: f32 = 10.0;
+pub const CHILD_ROW_GAP: f32 = 10.0;
+pub const PARENT_CLUSTER_GAP: f32 = 40.0;
+const BRANCH_CLUSTER_GAP: f32 = 24.0;
+const TOP_GAP: f32 = 50.0;
+const DENSE_CHILD_W: f32 = 125.0;
+const TARGET_CLUSTER_ASPECT: f32 = 1.65;
 
 #[derive(Clone)]
 struct Block {
@@ -48,16 +50,21 @@ fn transpose_rows(blocks: &[Block], cols: usize) -> (f32, f32, Vec<(f32, f32)>) 
     (max_width, (y - CHILD_ROW_GAP).max(0.0), origins)
 }
 
+type GridCandidate = (f32, usize, f32, f32, Vec<(f32, f32)>);
+
 fn choose_grid(blocks: &[Block]) -> (usize, f32, f32, Vec<(f32, f32)>) {
     let count = blocks.len();
-    // Screen-first balance: 27 children become 6 columns x 5 rows instead of a tall 3x9 block.
-    let desired_rows = if count <= 3 {
-        1
-    } else {
-        ((count as f32 / 1.25).sqrt()).ceil() as usize
-    };
-    let cols = count.div_ceil(desired_rows.max(1)).clamp(1, count);
-    let (width, height, origins) = transpose_rows(blocks, cols);
+    let mut best: Option<GridCandidate> = None;
+    for cols in 1..=count {
+        let (width, height, origins) = transpose_rows(blocks, cols);
+        let aspect = width / height.max(1.0);
+        let score = (aspect / TARGET_CLUSTER_ASPECT).ln().abs();
+        if best.as_ref().is_none_or(|(old, ..)| score < *old - 0.001) {
+            best = Some((score, cols, width, height, origins));
+        }
+    }
+    let (_, cols, width, height, origins) =
+        best.unwrap_or_else(|| (0.0, 1, blocks[0].width, blocks[0].height, vec![(0.0, 0.0)]));
     (cols, width, height, origins)
 }
 
@@ -96,13 +103,39 @@ fn build_block(index: usize, nodes: &[LayoutNode], children: &[Vec<usize>]) -> B
     }
 }
 
+fn simplify_route(points: Vec<Vec2>) -> Vec<Vec2> {
+    let mut out: Vec<Vec2> = Vec::new();
+    for p in points {
+        if let Some(last) = out.last() {
+            if (last.x - p.x).abs() < 0.01 && (last.y - p.y).abs() < 0.01 {
+                continue;
+            }
+        }
+        out.push(p);
+    }
+    // Collapse collinear intermediate points so every remaining bend is intentional.
+    let mut i = 1;
+    while out.len() >= 3 && i + 1 < out.len() {
+        let a = out[i - 1];
+        let b = out[i];
+        let c = out[i + 1];
+        let same_x = (a.x - b.x).abs() < 0.01 && (b.x - c.x).abs() < 0.01;
+        let same_y = (a.y - b.y).abs() < 0.01 && (b.y - c.y).abs() < 0.01;
+        if same_x || same_y {
+            out.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 fn route_branches(layout: &mut Layout) {
     let node_count = layout.nodes.len();
-    let keys: Vec<String> = layout.nodes.iter().map(|n| n.key.clone()).collect();
     let index = layout.index.clone();
     let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); node_count];
     for (edge_index, edge) in layout.edges.iter().enumerate() {
-        if let (Some(&p), Some(&_c)) = (index.get(&edge.from), index.get(&edge.to)) {
+        if let Some(&p) = index.get(&edge.from) {
             outgoing[p].push(edge_index);
         }
     }
@@ -111,85 +144,75 @@ fn route_branches(layout: &mut Layout) {
             continue;
         }
         let parent = layout.nodes[parent_index].clone();
-        let mut right_edges: Vec<usize> = edges
-            .iter()
-            .copied()
-            .filter(|&ei| {
-                let child = &layout.nodes[index[&layout.edges[ei].to]];
-                child.center().0 > parent.center().0
-            })
-            .collect();
-        let mut left_edges: Vec<usize> = edges
-            .iter()
-            .copied()
-            .filter(|&ei| {
-                let child = &layout.nodes[index[&layout.edges[ei].to]];
-                child.center().0 <= parent.center().0
-            })
-            .collect();
-        // Stable top-to-bottom ports spread over the facing edge; no single-point bundle.
-        right_edges.sort_by(|&a, &b| {
-            layout.nodes[index[&layout.edges[a].to]]
-                .center()
-                .1
-                .total_cmp(&layout.nodes[index[&layout.edges[b].to]].center().1)
-                .then(a.cmp(&b))
-        });
-        left_edges.sort_by(|&a, &b| {
-            layout.nodes[index[&layout.edges[a].to]]
-                .center()
-                .1
-                .total_cmp(&layout.nodes[index[&layout.edges[b].to]].center().1)
-                .then(a.cmp(&b))
-        });
-        for (right, list) in [(true, right_edges), (false, left_edges)] {
-            let count = list.len();
-            for (rank, ei) in list.into_iter().enumerate() {
-                let child_key = &keys[index[&layout.edges[ei].to]];
-                let child = layout.node(child_key).unwrap().clone();
-                let f = (rank + 1) as f32 / (count + 1) as f32;
-                let port_y = parent.y + parent.h * f;
-                let target_y = child.center().1;
-                let route = if right {
-                    let port = Vec2::new(parent.x + parent.w, port_y);
-                    let gap = child.x - (parent.x + parent.w);
-                    if gap <= PARENT_CLUSTER_GAP + 2.0 {
-                        vec![port, Vec2::new(child.x, target_y)]
-                    } else {
-                        let lane = PARENT_CLUSTER_GAP * (0.20 + 0.46 * f);
-                        let spine = parent.x + parent.w + lane;
-                        let gutter = child.x - CHILD_COL_GAP * 0.5;
-                        let channel = child.y - CHILD_ROW_GAP * 0.5;
-                        vec![
-                            port,
-                            Vec2::new(spine, port_y),
-                            Vec2::new(spine, channel),
-                            Vec2::new(gutter, channel),
-                            Vec2::new(gutter, target_y),
-                            Vec2::new(child.x, target_y),
-                        ]
-                    }
+        for right in [true, false] {
+            let mut list: Vec<usize> = edges
+                .iter()
+                .copied()
+                .filter(|&ei| {
+                    let c = &layout.nodes[index[&layout.edges[ei].to]];
+                    (c.center().0 > parent.center().0) == right
+                })
+                .collect();
+            if list.is_empty() {
+                continue;
+            }
+            list.sort_by(|&a, &b| {
+                let ca = &layout.nodes[index[&layout.edges[a].to]];
+                let cb = &layout.nodes[index[&layout.edges[b].to]];
+                ca.x.total_cmp(&cb.x).then(ca.y.total_cmp(&cb.y))
+            });
+            // One column bus per distinct child-column x. The outer/first bus carries the
+            // shared trunk; every bus is fed from one common top distribution rail.
+            let mut columns: Vec<(f32, f32)> = Vec::new(); // (card-edge coordinate, bus x)
+            for &ei in &list {
+                let c = &layout.nodes[index[&layout.edges[ei].to]];
+                let edge_x = if right { c.x } else { c.x + c.w };
+                if columns.iter().any(|(x, _)| (*x - edge_x).abs() < 0.5) {
+                    continue;
+                }
+                let bus = if right {
+                    edge_x - CHILD_COL_GAP * 0.5
                 } else {
-                    let port = Vec2::new(parent.x, port_y);
-                    let gap = parent.x - (child.x + child.w);
-                    if gap <= PARENT_CLUSTER_GAP + 2.0 {
-                        vec![port, Vec2::new(child.x + child.w, target_y)]
-                    } else {
-                        let lane = PARENT_CLUSTER_GAP * (0.20 + 0.46 * f);
-                        let spine = parent.x - lane;
-                        let gutter = child.x + child.w + CHILD_COL_GAP * 0.5;
-                        let channel = child.y - CHILD_ROW_GAP * 0.5;
-                        vec![
-                            port,
-                            Vec2::new(spine, port_y),
-                            Vec2::new(spine, channel),
-                            Vec2::new(gutter, channel),
-                            Vec2::new(gutter, target_y),
-                            Vec2::new(child.x + child.w, target_y),
-                        ]
-                    }
+                    edge_x + CHILD_COL_GAP * 0.5
                 };
-                layout.edges[ei].route = route;
+                columns.push((edge_x, bus));
+            }
+            columns.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let nearest_bus = if right {
+                columns[0].1
+            } else {
+                columns[columns.len() - 1].1
+            };
+            let top_bus_y = list
+                .iter()
+                .map(|&ei| layout.nodes[index[&layout.edges[ei].to]].y)
+                .fold(f32::INFINITY, f32::min)
+                - CHILD_ROW_GAP * 0.5;
+            let parent_y = parent.center().1;
+            let port = if right {
+                Vec2::new(parent.x + parent.w, parent_y)
+            } else {
+                Vec2::new(parent.x, parent_y)
+            };
+            for ei in list {
+                let c = &layout.nodes[index[&layout.edges[ei].to]];
+                let edge_x = if right { c.x } else { c.x + c.w };
+                let bus_x = columns
+                    .iter()
+                    .find(|(x, _)| (*x - edge_x).abs() < 0.5)
+                    .unwrap()
+                    .1;
+                let target_y = c.center().1;
+                let endpoint = Vec2::new(edge_x, target_y);
+                let points = vec![
+                    port,
+                    Vec2::new(nearest_bus, parent_y),
+                    Vec2::new(nearest_bus, top_bus_y),
+                    Vec2::new(bus_x, top_bus_y),
+                    Vec2::new(bus_x, target_y),
+                    endpoint,
+                ];
+                layout.edges[ei].route = simplify_route(points);
             }
         }
     }
@@ -238,6 +261,19 @@ pub fn compute_branch_layout(
     let tops = children[root].clone();
     if tops.is_empty() {
         return layout;
+    }
+    // Dense clusters use slimmer leaf cards so four columns and seven rows land near 1.65:1
+    // instead of stretching wide cards into a thin panoramic strip. Text size is driven by the
+    // overview zoom, which rises as the overall footprint gets narrower.
+    for parent in 0..layout.nodes.len() {
+        if layout.nodes[parent].kind != LayoutKind::Folder || children[parent].len() < 8 {
+            continue;
+        }
+        for &child in &children[parent] {
+            if layout.nodes[child].kind == LayoutKind::App {
+                layout.nodes[child].w = layout.nodes[child].w.min(DENSE_CHILD_W);
+            }
+        }
     }
     let blocks: Vec<Block> = tops
         .iter()
@@ -435,15 +471,9 @@ mod tests {
             CHILD_COL_GAP * cam.2,
             CHILD_ROW_GAP * cam.2
         );
-        assert!(columns.len() >= 6, "expected a horizontal 6-column cluster");
-        assert!(tallest <= 5, "expected at most five rows per column");
-        assert!(cam.2 >= 0.45);
-        let screen_bounds_w = (layout.max_x - layout.min_x) * cam.2;
-        let screen_bounds_h = (layout.max_y - layout.min_y) * cam.2;
-        assert!(
-            screen_bounds_w > screen_bounds_h * 2.0,
-            "whole map must spread horizontally"
-        );
+        assert_eq!(columns.len(), 4, "27 children should form four columns");
+        assert_eq!(tallest, 7, "27 children should form seven rows");
+        assert!(cam.2 >= 0.70, "compact ratio must keep text readable");
         let p_rect = screen_rect(parent, cam);
         let mut cxmin = f32::INFINITY;
         let mut cxmax = f32::NEG_INFINITY;
@@ -467,6 +497,8 @@ mod tests {
                 assert!(dx >= 8.0 || dy >= 8.0);
             }
         }
+        let ratio = (cxmax - cxmin) / (cymax - cymin);
+        assert!((1.5..=1.8).contains(&ratio), "cluster ratio {ratio}");
         let pcenter = p_rect.1 + p_rect.3 * 0.5;
         let ccenter = (cymin + cymax) * 0.5;
         println!(
@@ -475,6 +507,40 @@ mod tests {
         );
         assert!((pcenter - ccenter).abs() <= 2.0);
         assert!(p_rect.0 + p_rect.2 <= cxmin || p_rect.0 >= cxmax);
+        let parent_routes: Vec<_> = layout
+            .edges
+            .iter()
+            .filter(|edge| edge.from == "cat06")
+            .collect();
+        assert_eq!(
+            parent_routes.len(),
+            27,
+            "every child card keeps an ownership line"
+        );
+        let shared = (parent_routes[0].route[0], parent_routes[0].route[1]);
+        for edge in &parent_routes {
+            assert!(edge.route.len() >= 3);
+            assert_eq!(
+                edge.route[0], shared.0,
+                "one shared trunk leaves the parent"
+            );
+            assert_eq!(
+                edge.route[1], shared.1,
+                "one shared trunk leaves the parent"
+            );
+            for seg in edge.route.windows(2) {
+                assert!(
+                    (seg[0].x - seg[1].x).abs() < 0.01 || (seg[0].y - seg[1].y).abs() < 0.01,
+                    "ownership wiring must be orthogonal"
+                );
+            }
+            let child = layout.node(&edge.to).unwrap();
+            let stub = edge.route[edge.route.len() - 2];
+            let end = *edge.route.last().unwrap();
+            assert!((end.x - (child.x + child.w)).abs() < 0.01);
+            assert!((end.y - child.center().1).abs() < 0.01);
+            assert!((stub.x - end.x).abs() >= 4.9 && (stub.y - end.y).abs() < 0.01);
+        }
         for edge in &layout.edges {
             if edge.from != "cat06" {
                 continue;
